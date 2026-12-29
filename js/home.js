@@ -1,80 +1,20 @@
 /* ==========================================
    LatentSearch — homepage
    Points of noise that settle into the name, whatever is typed, or a generated picture.
-   The browser only recalculates points when the subject changes; the graphics card moves them.
+   The points themselves are in js/points.js.
    ========================================== */
 (function () {
     const stage = document.querySelector('.stage');
     const canvas = document.getElementById('noise');
     const input = document.querySelector('.home-page .search-input');
     const examples = [...document.querySelectorAll('.examples a')];
-    const gl = canvas?.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'low-power' });
-    if (!gl) return; // the plain text name stays
+    const { place, dust, FIELDS, RED, BACK } = window.Points;
+    const points = canvas && window.Points.create(canvas);
+    if (!points) return; // the plain text name stays
 
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const COUNT = innerWidth < 700 ? 11000 : 22000;
     const NAME = 'LatentSearch';
-    const RED = [0.90, 0.17, 0.17];
-    const FIELDS = 7; // x, y, size, r, g, b, drift
-
-    // ── Drawing ─────────────────────────────────────────────────────────────
-    // `place` in JavaScript below repeats the first lines of main(), so a change halfway starts from where points are.
-    const VERTEX = `
-        attribute vec3 aFrom, aTo; attribute vec4 aFromColor, aToColor; attribute vec2 aSeed;
-        uniform vec2 uSize; uniform vec3 uPointer; uniform float uProgress, uTime, uDpr;
-        varying vec4 vColor;
-        void main() {
-            float p = clamp((uProgress - aSeed.x * .45) / .55, 0., 1.);
-            float e = 1. - pow(1. - p, 4.);
-            vec3 at = mix(aFrom, aTo, e);
-            float angle = aSeed.y * 6.2832 + e * 4.;
-            at.xy += vec2(cos(angle), sin(angle)) * sin(e * 3.1416) * 46.;
-            vec4 color = mix(aFromColor, aToColor, e);
-            float drift = color.a;
-            at.xy += vec2(sin(uTime * .23 + aSeed.y * 40.), cos(uTime * .19 + aSeed.x * 40.)) * 26. * drift;
-            vec2 away = at.xy - uPointer.xy;
-            at.xy += normalize(away + .001) * exp(-dot(away, away) / 5200.) * 30. * uPointer.z;
-            float flicker = .5 + .5 * sin(uTime * (1. + aSeed.x * 2.) + aSeed.y * 60.);
-            vColor = vec4(color.rgb, mix(.84 + .16 * flicker, .10 + .38 * flicker * aSeed.x, drift));
-            vColor.a *= step(.3, at.z);
-            gl_Position = vec4(at.x / uSize.x * 2. - 1., 1. - at.y / uSize.y * 2., 0., 1.);
-            gl_PointSize = max(at.z * uDpr, 1.);
-        }`;
-    const FRAGMENT = 'precision mediump float; varying vec4 vColor; void main() { gl_FragColor = vColor; }';
-
-    const program = gl.createProgram();
-    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        gl.attachShader(program, shader);
-    }
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
-    gl.useProgram(program);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.clearColor(15 / 255, 15 / 255, 17 / 255, 1);
-
-    const uniform = name => gl.getUniformLocation(program, name);
-    const u = Object.fromEntries(['uSize', 'uPointer', 'uProgress', 'uTime', 'uDpr'].map(n => [n, uniform(n)]));
-    const buffers = { from: gl.createBuffer(), to: gl.createBuffer(), seed: gl.createBuffer() };
-    const seeds = Float32Array.from({ length: COUNT * 2 }, Math.random);
-    let from = new Float32Array(COUNT * FIELDS), to = new Float32Array(COUNT * FIELDS);
-
-    function attribute(name, buffer, size, stride, offset) {
-        const at = gl.getAttribLocation(program, name);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-        gl.enableVertexAttribArray(at);
-        gl.vertexAttribPointer(at, size, gl.FLOAT, false, stride * 4, offset * 4);
-    }
-    attribute('aSeed', buffers.seed, 2, 2, 0);
-    gl.bufferData(gl.ARRAY_BUFFER, seeds, gl.STATIC_DRAW);
-    attribute('aFrom', buffers.from, 3, FIELDS, 0);
-    attribute('aFromColor', buffers.from, 4, FIELDS, 3);
-    attribute('aTo', buffers.to, 3, FIELDS, 0);
-    attribute('aToColor', buffers.to, 4, FIELDS, 3);
-
     // ── Subjects ────────────────────────────────────────────────────────────
     let width = 0, height = 0, dpr = 1, area = null;
     const pad = document.createElement('canvas');
@@ -86,17 +26,12 @@
         width = host.width; height = host.height;
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.uniform2f(u.uSize, width, height);
-        gl.uniform1f(u.uDpr, dpr);
         area = { x: Math.floor(box.left - host.left), y: Math.floor(box.top - host.top), w: box.width, h: box.height };
     }
 
-    /** Points that are not part of the subject float around as faint noise. Small screens need fewer; the rest get size 0. */
-    function dust(list, i) {
-        const shown = Math.random() < width * height / 190 / (COUNT * 0.3);
-        list.set([Math.random() * width, Math.random() * height, shown ? 1 + Math.random() * 1.6 : 0,
-            ...(Math.random() < 0.22 ? RED : [0.75, 0.75, 0.8]), 1], i * FIELDS);
+    /** Points that are not part of the subject float around as faint noise. Small screens show fewer. */
+    function scatter(list, i) {
+        dust(list, i, Math.random() * width, Math.random() * height, Math.random() < width * height / 190 / (COUNT * 0.3));
     }
 
     /** Give each found spot to a random point, and turn the rest into dust. */
@@ -106,7 +41,7 @@
             const j = Math.floor(Math.random() * (i + 1));
             [spots[i], spots[j]] = [spots[j], spots[i]];
         }
-        for (let i = 0; i < COUNT; i++) spots[i] ? next.set(spots[i], i * FIELDS) : dust(next, i);
+        for (let i = 0; i < COUNT; i++) spots[i] ? next.set(spots[i], i * FIELDS) : scatter(next, i);
         return next;
     }
 
@@ -180,28 +115,12 @@
     let started = 0, duration = 1, subject = '', typing;
     const progress = now => still ? 1 : Math.min((now - started) / duration, 1);
 
-    function place(now) {
-        const at = progress(now), out = new Float32Array(COUNT * FIELDS);
-        for (let i = 0; i < COUNT; i++) {
-            const p = Math.min(Math.max((at - seeds[i * 2] * 0.45) / 0.55, 0), 1), e = 1 - (1 - p) ** 4;
-            for (let k = i * FIELDS, end = k + FIELDS; k < end; k++) out[k] = from[k] + (to[k] - from[k]) * e;
-            const angle = seeds[i * 2 + 1] * 6.2832 + e * 4, swirl = Math.sin(e * 3.1416) * 46;
-            out[i * FIELDS] += Math.cos(angle) * swirl;
-            out[i * FIELDS + 1] += Math.sin(angle) * swirl;
-        }
-        return out;
-    }
-
-    function become(points, ms) {
+    let cloud;
+    function become(next, ms) {
         const now = performance.now();
-        from = place(now);
-        to = points;
+        cloud.aim(place(cloud, progress(now), 0.45, 46), next);
         started = now;
         duration = ms;
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.from);
-        gl.bufferData(gl.ARRAY_BUFFER, from, gl.DYNAMIC_DRAW);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.to);
-        gl.bufferData(gl.ARRAY_BUFFER, to, gl.DYNAMIC_DRAW);
         if (still) draw(now);
     }
 
@@ -239,11 +158,7 @@
     const pointer = { x: -999, y: -999, power: 0, wanted: 0 };
     function draw(now) {
         pointer.power += (pointer.wanted - pointer.power) * 0.08;
-        gl.uniform3f(u.uPointer, pointer.x, pointer.y, pointer.power);
-        gl.uniform1f(u.uProgress, progress(now));
-        gl.uniform1f(u.uTime, still ? 0 : now / 1000);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.drawArrays(gl.POINTS, 0, COUNT);
+        points.draw(cloud, { width, height, dpr, progress: progress(now), pointer, time: still ? 0 : now / 1000, back: BACK });
         if (!still) requestAnimationFrame(draw);
     }
 
@@ -271,7 +186,7 @@
     new ResizeObserver(() => {
         clearTimeout(resizing);
         resizing = setTimeout(() => {
-            if (!width || Math.abs(canvas.clientWidth - width) + Math.abs(canvas.clientHeight - height) < 2) return;
+            if (!cloud || Math.abs(canvas.clientWidth - width) + Math.abs(canvas.clientHeight - height) < 2) return;
             measure();
             subject = '';
             showText(500);
@@ -287,8 +202,9 @@
 
     Promise.race([document.fonts.load('700 100px Sora', NAME), new Promise(r => setTimeout(r, 1500))]).then(() => {
         measure();
-        for (let i = 0; i < COUNT; i++) dust(to, i);
-        started = -1e9;
+        const start = new Float32Array(COUNT * FIELDS);
+        for (let i = 0; i < COUNT; i++) scatter(start, i);
+        cloud = points.cloud(start);
         document.body.classList.add('noise-on');
         showText(1900);
         if (still) return;

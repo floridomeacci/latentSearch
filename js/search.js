@@ -167,12 +167,7 @@ async function showWebResults(query, page) {
     // Show loading skeleton
     renderImageHighlights(query, highlightsContainer, [], 3);
     if (resultsEl) {
-        const bar = (width, height) => `<div class="noise-tile bar" style="width:${width};height:${height}px"></div>`;
-        resultsEl.innerHTML = `
-            <div class="result-item" aria-hidden="true">
-                <div class="result-url-row">${bar('40px', 40)}<div class="result-site-info">${bar('110px', 12)}${bar('190px', 12)}</div></div>
-                ${bar('80%', 24)}${bar('100%', 12)}${bar('88%', 12)}
-            </div>`.repeat(5);
+        resultsEl.innerHTML = '<div class="result-item noise-tile lines" aria-hidden="true"></div>'.repeat(5);
         denoise(resultsEl);
     }
 
@@ -288,8 +283,10 @@ function renderImageHighlights(query, containerEl, images, waiting) {
             const link = document.createElement('a');
             link.className = 'noise-tile';
             link.href = href;
-            link.innerHTML = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}">`;
+            link.innerHTML = `<img crossorigin="anonymous" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}">`;
             link.firstElementChild.onerror = () => link.remove();
+            const noise = tiles[i]?.querySelector('canvas');
+            if (noise) link.append(noise); // the points that were waiting become the picture
             if (tiles[i]) tiles[i].replaceWith(link);
             else grid.append(link);
         }
@@ -362,7 +359,7 @@ async function showImageResults(query, page) {
         const title = escapeHtml(img.title || searchQuery);
         return `
             <button type="button" class="image-card" data-img-idx="${idx ?? ''}">
-                <span class="noise-tile"><img src="${escapeHtml(img.url)}" alt="${title}" onerror="this.closest('.image-card').remove()"></span>
+                <span class="noise-tile"><img crossorigin="anonymous" src="${escapeHtml(img.url)}" alt="${title}" onerror="this.closest('.image-card').remove()"></span>
                 <span class="image-card-title">${title}</span>
             </button>
         `;
@@ -458,6 +455,8 @@ async function showImageResults(query, page) {
                 lightboxImages.push(img);
                 if (!imagePool.includes(img.url)) imagePool.push(img.url);
                 if (images.length < skeletonEls.length) {
+                    const noise = skeletonEls[images.length].querySelector('canvas');
+                    if (noise) card.querySelector('.noise-tile').append(noise);
                     skeletonEls[images.length].replaceWith(card.firstElementChild);
                 } else {
                     grid.appendChild(card.firstElementChild);
