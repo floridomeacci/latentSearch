@@ -221,7 +221,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const typed = inputEl.value.trim();
         const query = typed || luckyQueries[Math.floor(Math.random() * luckyQueries.length)];
         if (inputEl && !typed) inputEl.value = query;
-        window.location.href = `search.html?q=${encodeURIComponent(query)}&lucky=1`;
+        window.location.href = `/search?q=${encodeURIComponent(query)}&lucky=1`;
     }
 
     function setupVoiceButton(buttonEl) {
@@ -255,7 +255,7 @@ document.addEventListener('DOMContentLoaded', () => {
         buttonEl.addEventListener('click', () => {
             const inputEl = getContainerInput(buttonEl);
             const query = inputEl ? inputEl.value.trim() : '';
-            const url = `search.html?q=${encodeURIComponent(query)}&tbm=isch`;
+            const url = `/search?q=${encodeURIComponent(query)}&tbm=isch`;
             window.location.href = url;
         });
     }

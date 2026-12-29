@@ -529,7 +529,8 @@ def _clean_result(raw) -> dict | None:
     snippet = str(raw.get("snippet") or "").strip()[:700]
     if not title or not snippet or not _DOMAIN_RE.match(domain) or domain == "example.com":
         return None
-    path = re.sub(r"[^\w\-./~%?=&]", "", path)[:200]
+    path = re.sub(r"[^\w\-./~]", "", re.split(r"[?#]", path)[0])[:200]
+    path = re.sub(r"/{2,}", "/", re.sub(r"\.{2,}", ".", path))
     return {
         "siteName": str(raw.get("siteName") or domain)[:100],
         "domain": domain,
@@ -539,6 +540,24 @@ def _clean_result(raw) -> dict | None:
         "snippet": snippet,
         "date": str(raw.get("date") or "")[:40],
     }
+
+
+def _site_key(url: str) -> str:
+    """One key per address, however it was typed: scheme, case, trailing slash and .html don't matter."""
+    address = re.sub(r"^https?://", "", unquote(url).strip().lower())
+    address = re.sub(r"/{2,}", "/", re.split(r"[?#]", address)[0])
+    return "site:" + re.sub(r"(/index)?\.html?$", "", address.rstrip("/")).rstrip("/")
+
+
+def _register_sites(query: str, results: list) -> None:
+    """Remember results by address. Only these addresses can be opened, and the first one keeps it."""
+    rows = [
+        (_site_key(r["domain"] + r["path"]),
+         json.dumps({"url": f"https://{r['domain']}{r['path']}", "title": r["title"],
+                     "snippet": r["snippet"], "query": query}, ensure_ascii=False), _now())
+        for r in results
+    ]
+    _db(lambda c: c.executemany("INSERT OR IGNORE INTO cache (key, value, ts) VALUES (?, ?, ?)", rows))
 
 
 def _search_messages(query: str, page: int, style: dict) -> list:
@@ -754,6 +773,13 @@ def _store_image(data: bytes) -> str:
     return name
 
 
+def saved_images(query: str) -> list:
+    """The pictures already made for a search. Never generates anything."""
+    images = [_cache_get(_cache_key("image-v2", query.strip().lower(), i)) for i in range(HIGHLIGHT_COUNT)]
+    return [i for i in images
+            if i and i.get("url") and os.path.exists(os.path.join(MEDIA_DIR, os.path.basename(i["url"])))]
+
+
 def generate_image(query: str, variation: int) -> dict | None:
     """Return image `variation` for a query, from cache when possible."""
     key = _cache_key("image-v2", query.strip().lower(), variation)
@@ -830,6 +856,7 @@ def search_events(query: str, page: int):
                 return False
             seen.add(dedupe)
             results.append(result)
+        _register_sites(query, [result])
         events.put(("result", result))
         return True
 
@@ -850,6 +877,7 @@ def search_events(query: str, page: int):
             events.put(("images_done", None))
 
     if cached:
+        _register_sites(query, cached)  # searches saved before addresses existed
         for result in cached:
             yield "result", result
     else:
@@ -967,6 +995,10 @@ _STATIC_PAGES = {
     "/favicon.svg": "favicon.svg", "/og-image.png": "og-image.png",
 }
 _STATIC_DIRS = ("/css/", "/js/", "/assets/")
+# A generated site's address, e.g. /tin-toys.com/history. Keep in step with vercel.json.
+_SITE_PATH = re.compile(
+    r"/(?![^/]*\.(?:py|md|txt|xml|json|php|js|css|env|html?|ico|map|ya?ml|sql|db|log|zip|gz|svg|png|jpe?g|webp|aspx?|jsp|bak)$)"
+    r"[a-z0-9-]+(\.[a-z0-9-]+)+(/.*)?")
 # The API host only has server.py, and must not serve whatever else sits next to it.
 _SERVE_STATIC = os.path.exists(os.path.join(BASE_DIR, "index.html"))
 
@@ -1099,6 +1131,8 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Not found"}, 404)
             elif self.command == "GET" and path in _STATIC_PAGES:
                 self._send_file(os.path.join(BASE_DIR, _STATIC_PAGES[path]), "no-cache")
+            elif self.command == "GET" and _SITE_PATH.fullmatch(path):
+                self._send_file(os.path.join(BASE_DIR, "search.html"), "no-cache")
             elif self.command == "GET" and path.startswith(_STATIC_DIRS):
                 self._send_file(os.path.join(BASE_DIR, path.lstrip("/")), "no-cache")
             else:
@@ -1195,12 +1229,14 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         self._send_json({"images": [self._absolute(i) for i in images]})
 
     def _page_content(self):
-        params = self._params()
-        url = params.get("url", "")[:400]
-        title = params.get("title", "")[:300]
-        snippet = params.get("snippet", "")[:700]
-        if not url:
+        address = self._params().get("url", "")[:400]
+        if not address:
             raise BadRequest("url required")
+        site = _cache_get(_site_key(address))
+        if not site:
+            self._send_json({"error": "This page doesn't exist. Not even here."}, 404)
+            return
+        url, title, snippet = site["url"], site["title"], site["snippet"]
         if not self._allowed(f"{url}\n{title}\n{snippet}"):
             return
         key = _cache_key("page", url, title, snippet)
@@ -1216,7 +1252,10 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             content = result["content"]
             _cache_put(key, content)
         _log_query(self._visitor(), "page_content", url, details=content)
-        self._send_json({"content": content})
+        self._send_json({
+            "url": url, "title": title, "query": site["query"], "content": content,
+            "images": [self._absolute(i)["url"] for i in saved_images(site["query"])],
+        })
 
     def _admin(self, endpoint):
         """Query history as JSON. Requires ?token=ADMIN_TOKEN."""

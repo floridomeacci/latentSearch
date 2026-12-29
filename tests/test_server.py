@@ -75,9 +75,25 @@ class ServerTest(unittest.TestCase):
             q = "bad" + verdict
             self.assertEqual(self.req("POST", "/api/search", {"query": q})[0], code)
             self.assertEqual(self.req("POST", "/api/images", {"query": q})[0], code)
-            for path in (f"search/stream?query={q}", f"images/stream?query={q}", f"page/content?url={q}"):
+            s._register_sites("cat", [{"domain": f"{verdict}.com", "path": "/", "title": q, "snippet": "S"}])
+            for path in (f"search/stream?query={q}", f"images/stream?query={q}", f"page/content?url={verdict}.com"):
                 self.assertEqual(self.req("GET", "/api/" + path)[0], code, path)
         self.assertEqual(self.images, 0)
+
+    def test_site_addresses(self):
+        content = {"sections": [{"heading": "H", "body": "B"}]}
+        with mock.patch.object(s, "generate_page_content", return_value={"content": content}) as generate:
+            self.assertEqual(self.req("GET", "/api/page/content?url=https://real-bank.com/login")[0], 404)
+            first = next(e["data"] for e in self.events("/api/search/stream?query=cat") if e["type"] == "result")
+            address = first["domain"] + first["path"]
+            for spelling in (f"https://{address}", address, address.upper() + "/", address + ".html"):
+                status, data = self.req("GET", f"/api/page/content?url={spelling}&title=evil&snippet=evil")
+                data = json.loads(data)
+                self.assertEqual((status, data["url"], data["title"]), (200, f"https://{address}", first["title"]))
+            self.assertEqual(len(data["images"]), 3)
+            self.assertEqual(generate.call_count, 1)
+        for path in ("/tin-toys.com/history", "/tin-toys.com", "/a.co.uk/x/y.html"):
+            self.assertIn(b"sitewheel", self.req("GET", path)[1], path)
 
     def test_word_rules(self):
         for q in ("naked child", "n4k3d g1rl", "n u d e  teen", "nuuude kid", "nackte Mädchen", "naakt meisje",

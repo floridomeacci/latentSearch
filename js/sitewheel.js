@@ -325,6 +325,7 @@
 
     // Runs inside the sandboxed page: links go nowhere, pictures arrive by message
     const SCRIPT = 'document.addEventListener("click",function(e){if(e.target.closest("a"))e.preventDefault()},true);' +
+        'document.addEventListener("keydown",function(e){if(e.key==="Escape")parent.postMessage({type:"latent-close"},"*")});' +
         'addEventListener("message",function(e){if(!e.data||e.data.type!=="latent-img")return;' +
         'var i=document.querySelector(\'img[data-latent-idx="\'+Number(e.data.idx)+\'"]\');if(!i)return;' +
         'i.onload=function(){i.hidden=false};i.src=e.data.url});';

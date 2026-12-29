@@ -7,7 +7,7 @@ let currentPage = 1;
 let currentQuery = '';
 let isImageMode = false;
 let isLucky = false;
-const CACHE_PREFIX = 'latentsearch:v4';
+const CACHE_PREFIX = 'latentsearch:v5';
 
 // Older cache versions hold image links that have since expired
 try {
@@ -91,6 +91,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ? `${currentQuery} - LatentSearch ${isImageMode ? 'Images' : 'Search'}`
         : 'LatentSearch';
 
+    if (siteFromPath()) return; // a shared link: the page viewer takes over
+
     if (isImageMode) {
         showImageResults(currentQuery, currentPage);
     } else {
@@ -108,7 +110,7 @@ function switchToImages(e) {
     e.preventDefault();
     const params = new URLSearchParams(window.location.search);
     const query = params.get('q') || '';
-    window.location.href = `search.html?q=${encodeURIComponent(query)}&tbm=isch`;
+    window.location.href = `/search?q=${encodeURIComponent(query)}&tbm=isch`;
 }
 
 // ==========================================
@@ -126,7 +128,7 @@ async function showWebResults(query, page) {
     if (navAll) navAll.classList.add('active');
     if (navImages) {
         navImages.classList.remove('active');
-        navImages.href = `search.html?q=${encodeURIComponent(query)}&tbm=isch`;
+        navImages.href = `/search?q=${encodeURIComponent(query)}&tbm=isch`;
         navImages.onclick = null;
     }
 
@@ -272,11 +274,11 @@ function renderImageHighlights(query, containerEl, images) {
         <div class="image-highlights-card">
             <div class="image-highlights-header">
                 <div class="image-highlights-title">Images</div>
-                <a class="image-highlights-link" href="search.html?q=${encodeURIComponent(query)}&tbm=isch">More images</a>
+                <a class="image-highlights-link" href="/search?q=${encodeURIComponent(query)}&tbm=isch">More images</a>
             </div>
             <div class="image-highlights-grid">
                 ${images.slice(0, 3).map(img => `
-                    <a class="image-highlights-item" href="search.html?q=${encodeURIComponent(query)}&tbm=isch">
+                    <a class="image-highlights-item" href="/search?q=${encodeURIComponent(query)}&tbm=isch">
                         <img class="image-highlights-thumb" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}" loading="lazy"
                              onerror="this.style.background='#f1f3f4';this.alt='Failed to load';">
                     </a>
@@ -300,7 +302,7 @@ async function showImageResults(query, page) {
     const navImages = document.getElementById('nav-images');
     if (navAll) {
         navAll.classList.remove('active');
-        navAll.href = `search.html?q=${encodeURIComponent(query)}`;
+        navAll.href = `/search?q=${encodeURIComponent(query)}`;
     }
     if (navImages) {
         navImages.classList.add('active');
@@ -550,7 +552,7 @@ function setupPagination() {
 }
 
 function navigateToPage(page) {
-    let url = `search.html?q=${encodeURIComponent(currentQuery)}&page=${page}`;
+    let url = `/search?q=${encodeURIComponent(currentQuery)}&page=${page}`;
     if (isImageMode) url += '&tbm=isch';
     window.location.href = url;
 }
@@ -610,239 +612,176 @@ function renderWebResultsHtml(results) {
 }
 
 // ==========================================
-// PAGE VIEWER — fake browser overlay
+// PAGE VIEWER — generated sites at their own address
 // ==========================================
+/** https://tin-toys.com/history → /tin-toys.com/history */
+function sitePath(url) {
+    return '/' + url.replace(/^https?:\/\//, '').replace(/\/$/, '').split('/').map(encodeURIComponent).join('/');
+}
+
+/** The generated site this browser address points to, or null on normal pages. */
+function siteFromPath() {
+    const path = location.pathname.slice(1);
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(path) || /^[^/]+\.html$/.test(path)) return null;
+    try { return 'https://' + decodeURIComponent(path); } catch (_err) { return null; }
+}
+
 (function setupPageViewer() {
-    // Inject overlay HTML
     document.body.insertAdjacentHTML('beforeend', `
         <div class="page-viewer-overlay" id="page-viewer-overlay">
-            <div class="page-viewer-bar">
-                <button class="page-viewer-back" id="pv-back" title="Back" disabled>&#x2190;</button>
-                <div class="page-viewer-address" id="pv-address">
-                    <span class="pv-favicon" id="pv-favicon">&#x1F512;</span>
-                    <span class="pv-url-text" id="pv-url-text"></span>
-                </div>
-                <button class="page-viewer-close" id="pv-close" title="Close">&#x2715;</button>
+            <div class="pv-progress-bar" id="pv-progress"><div class="pv-progress-fill" id="pv-progress-fill"></div></div>
+            <div class="pv-gen-overlay" id="pv-gen-overlay">
+                <div class="pv-gen-msg" id="pv-gen-msg">Loading…</div>
+                <div class="pv-gen-timer" id="pv-gen-timer"></div>
             </div>
-            <div class="page-viewer-body">
-                <div class="pv-progress-bar" id="pv-progress"><div class="pv-progress-fill" id="pv-progress-fill"></div></div>
-                <div class="pv-gen-overlay" id="pv-gen-overlay">
-                    <div class="pv-gen-msg" id="pv-gen-msg">Loading…</div>
-                    <div class="pv-gen-timer" id="pv-gen-timer"></div>
-                </div>
-                <iframe class="page-viewer-iframe" id="pv-iframe"
-                        sandbox="allow-scripts allow-popups allow-forms"
-                        title="Page viewer"></iframe>
-            </div>
+            <div class="pv-frame" id="pv-frame"></div>
+            <button class="pv-close" id="pv-close" aria-label="AI generated page. Close"><span>AI generated</span><b aria-hidden="true">&#x2715;</b></button>
         </div>
     `);
 
     const overlay      = document.getElementById('page-viewer-overlay');
-    const addrEl       = document.getElementById('pv-address');
-    const urlTextEl    = document.getElementById('pv-url-text');
-    const faviconEl    = document.getElementById('pv-favicon');
+    const frame        = document.getElementById('pv-frame');
     const closeBtn     = document.getElementById('pv-close');
-    const backBtn      = document.getElementById('pv-back');
-    const iframe       = document.getElementById('pv-iframe');
     const progressBar  = document.getElementById('pv-progress');
     const progressFill = document.getElementById('pv-progress-fill');
+    const genOverlay   = document.getElementById('pv-gen-overlay');
+    const genMsgEl     = document.getElementById('pv-gen-msg');
+    const genTimerEl   = document.getElementById('pv-gen-timer');
 
-    const genOverlay  = document.getElementById('pv-gen-overlay');
-    const genMsgEl    = document.getElementById('pv-gen-msg');
-    const genTimerEl  = document.getElementById('pv-gen-timer');
-
-    const _genMessages = [
-        'Loading…',
-        'Connecting to server…',
-        'Fetching content…',
-        'Retrieving page…',
-        'Almost there…',
-        'Hold tight…',
-        'One moment…',
-        'Still loading…',
-        'Worth the wait…',
-        'Please wait…',
-        'On its way…',
-        'Nearly done…',
+    const genMessages = [
+        'Loading…', 'Connecting to server…', 'Fetching content…', 'Retrieving page…', 'Almost there…', 'Hold tight…',
+        'One moment…', 'Still loading…', 'Worth the wait…', 'Please wait…', 'On its way…', 'Nearly done…',
     ];
-    let _genMsgIdx = 0;
-    let _genMsgInterval = null;
-    let _genTimerInterval = null;
-    let _genStartTime = 0;
-
-    function startGenOverlay() {
-        _genMsgIdx = 0;
-        _genStartTime = Date.now();
-        genMsgEl.textContent = _genMessages[0];
-        genTimerEl.textContent = '';
-        genOverlay.classList.add('visible');
-
-        _genMsgInterval = setInterval(() => {
-            genMsgEl.classList.add('fade');
-            setTimeout(() => {
-                _genMsgIdx = (_genMsgIdx + 1) % _genMessages.length;
-                genMsgEl.textContent = _genMessages[_genMsgIdx];
-                genMsgEl.classList.remove('fade');
-            }, 400);
-        }, 3000);
-
-        _genTimerInterval = setInterval(() => {
-            const s = Math.floor((Date.now() - _genStartTime) / 1000);
-            genTimerEl.textContent = s + 's';
-        }, 1000);
-    }
-
-    function stopGenOverlay() {
-        clearInterval(_genMsgInterval);
-        clearInterval(_genTimerInterval);
-        _genMsgInterval = null;
-        _genTimerInterval = null;
-        genOverlay.classList.remove('visible');
-    }
-
-    let history = [];
-    let activeEs = null;
-    let progressTimer = null;
-    let currentUrl = null;        // url currently loaded/loading
-    let currentRawBuffer = '';    // buffer for in-progress stream
-    const pageCache = new Map(); // url -> { finalHtml, rawBuffer }
+    const resultsTitle = document.title;
+    const pageCache = new Map(); // address -> { html, title, images }
+    let loading = null;          // AbortController of the page being fetched
+    let timers = [];
 
     function startProgress() {
+        stopProgress();
+        const startTime = Date.now();
+        let msgIndex = 0;
+        genMsgEl.textContent = genMessages[0];
+        genTimerEl.textContent = '';
+        genOverlay.classList.add('visible');
         progressBar.style.display = 'block';
         progressFill.style.transition = 'none';
         progressFill.style.width = '0%';
-        faviconEl.classList.add('loading');
-        // Crawl to 85% over ~90s, simulating slow generation
         requestAnimationFrame(() => {
             progressFill.style.transition = 'width 20s cubic-bezier(0.05,0.3,0.5,1)';
             progressFill.style.width = '85%';
         });
-        startGenOverlay();
+        timers = [
+            setInterval(() => { genMsgEl.textContent = genMessages[++msgIndex % genMessages.length]; }, 3000),
+            setInterval(() => { genTimerEl.textContent = Math.floor((Date.now() - startTime) / 1000) + 's'; }, 1000),
+        ];
     }
 
-    function finishProgress() {
-        stopGenOverlay();
-        progressFill.style.transition = 'width 0.25s ease';
-        progressFill.style.width = '100%';
-        faviconEl.classList.remove('loading');
-        faviconEl.textContent = '\uD83D\uDD12'; // lock
-        clearTimeout(progressTimer);
-        progressTimer = setTimeout(() => { progressBar.style.display = 'none'; }, 350);
+    function stopProgress() {
+        timers.forEach(clearInterval);
+        timers = [];
+        genOverlay.classList.remove('visible');
+        progressBar.style.display = 'none';
     }
 
-    function closeViewer() {
-        overlay.classList.remove('open');
-        document.body.style.overflow = '';
-        stopGenOverlay();
-        if (activeEs) {
-            activeEs.close(); activeEs = null;
-            // Save whatever we streamed so far so revisit is instant
-            if (currentUrl && currentRawBuffer && !pageCache.has(currentUrl)) {
-                pageCache.set(currentUrl, { finalHtml: currentRawBuffer, rawBuffer: currentRawBuffer });
-            }
-        }
-        clearTimeout(progressTimer);
-        history = [];
-        currentUrl = null;
-        currentRawBuffer = '';
-        // Blank the iframe so the next open always gets a fresh render
-        iframe.srcdoc = '';
+    /** Show html in a brand-new frame: reusing one would add steps to the browser's history. */
+    function render(html, images = []) {
+        const iframe = document.createElement('iframe');
+        iframe.id = 'pv-iframe';
+        iframe.className = 'page-viewer-iframe';
+        iframe.title = 'AI generated page';
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.srcdoc = html;
+        iframe.onload = () => {
+            // A picture is used once; slots left over keep their own artwork
+            const slots = (html.match(/data-latent-idx=/g) || []).length;
+            images.slice(0, slots).forEach((url, idx) => {
+                iframe.contentWindow?.postMessage({ type: 'latent-img', idx, url }, '*');
+            });
+        };
+        frame.replaceChildren(iframe);
     }
 
-    /** Fill the page's picture slots with images already generated this session. */
-    function hydrateLazyImages(html) {
-        const slots = (html.match(/data-latent-idx=/g) || []).length;
-        if (!imagePool.length) return;
-        const start = Math.floor(Math.random() * imagePool.length);
-        // A picture is used once; slots left over keep their own artwork
-        for (let idx = 0; idx < Math.min(slots, imagePool.length); idx++) {
-            const url = imagePool[(start + idx) % imagePool.length];
-            iframe.contentWindow?.postMessage({ type: 'latent-img', idx, url }, '*');
-        }
-    }
-
-    function openPageViewer(url, title, snippet) {
-        history.push({ url, title, snippet });
-        backBtn.disabled = history.length <= 1;
-
+    function showSite(url) {
+        loading?.abort();
         overlay.classList.add('open');
         document.body.style.overflow = 'hidden';
-        urlTextEl.textContent = url;
-        faviconEl.textContent = '\uD83D\uDD12';
 
-        // ── Cache hit: show instantly ──
-        if (pageCache.has(url)) {
-            const cached = pageCache.get(url);
-            faviconEl.classList.remove('loading');
-            progressBar.style.display = 'none';
-            // srcdoc was blanked on close, so setting it now always triggers a real reload
-            iframe.srcdoc = cached.finalHtml;
-            iframe.onload = () => {
-                iframe.onload = null;
-                hydrateLazyImages(cached.finalHtml);
-            };
-            return;
-        }
+        const show = page => {
+            stopProgress();
+            document.title = page.title;
+            render(page.html, page.images);
+        };
+        if (pageCache.has(url)) return show(pageCache.get(url));
 
-        // ── Cache miss: fetch JSON content, build seeded template ──
-        currentUrl = url;
-        currentRawBuffer = '';
-        iframe.srcdoc = '';
+        frame.replaceChildren();
         startProgress();
-
-        if (activeEs) { activeEs.close(); activeEs = null; }
-
-        const ctrl = new AbortController();
-        activeEs = { close: () => ctrl.abort() };
-
-        const params = new URLSearchParams({ url, title, snippet });
-        fetch((window.API_BASE || '') + `/api/page/content?${params}`, { signal: ctrl.signal })
+        const ctrl = loading = new AbortController();
+        fetch(`${window.API_BASE || ''}/api/page/content?${new URLSearchParams({ url })}`, { signal: ctrl.signal })
             .then(r => r.json())
             .then(result => {
-                activeEs = null;
                 if (result.error) throw new Error(result.error);
-                const { html } = buildSite(url, result.content || {});
-                pageCache.set(url, { finalHtml: html });
-                iframe.srcdoc = html;
-                iframe.onload = () => {
-                    iframe.onload = null;
-                    hydrateLazyImages(html);
+                // Start at a different picture per page, but always the same one for this page
+                const images = result.images.length ? result.images : [...imagePool];
+                const start = images.length ? result.url.length % images.length : 0;
+                const page = {
+                    html: buildSite(result.url, result.content).html,
+                    title: result.title,
+                    images: [...images.slice(start), ...images.slice(0, start)],
                 };
-                finishProgress();
+                pageCache.set(url, page);
+                show(page);
             })
             .catch(err => {
-                activeEs = null;
                 if (err.name === 'AbortError') return;
-                finishProgress();
-                iframe.srcdoc = '<html><body style="font-family:sans-serif;padding:40px;color:#ea4335;"><h2>Could not load page</h2><p>' + escapeHtml(err.message) + '</p></body></html>';
+                stopProgress();
+                const message = err instanceof TypeError ? 'Could not reach the server. Please try again.' : err.message;
+                render(`<body style="font:18px/1.6 system-ui;display:grid;place-content:center;min-height:90vh;padding:24px;text-align:center"><h1>Page not found</h1><p>${escapeHtml(message)}</p></body>`);
             });
     }
 
-        closeBtn.onclick = closeViewer;
-    overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
+    function hideSite() {
+        loading?.abort();
+        stopProgress();
+        overlay.classList.remove('open');
+        document.body.style.overflow = '';
+        document.title = currentQuery ? `${currentQuery} - LatentSearch Search` : resultsTitle;
+        frame.replaceChildren();
+    }
 
-    backBtn.onclick = () => {
-        if (history.length > 1) {
-            history.pop();
-            const prev = history[history.length - 1];
-            history.pop();
-            openPageViewer(prev.url, prev.title, prev.snippet);
-        }
-    };
+    /** Back to the results when they are one step behind, otherwise to the home page. */
+    function close() {
+        if (window.history.state?.fromResults) window.history.back();
+        else location.href = '/';
+    }
 
-    // Delegate clicks on result titles
+    // Browser back and forward
+    window.addEventListener('popstate', () => {
+        const url = siteFromPath();
+        if (url) showSite(url);
+        else if (document.getElementById('search-results').children.length) hideSite();
+        else location.reload(); // came back to results this page never loaded
+    });
+
+    closeBtn.onclick = close;
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && overlay.classList.contains('open')) close(); });
+    window.addEventListener('message', e => {
+        if (e.data?.type === 'latent-close' && e.source === document.getElementById('pv-iframe')?.contentWindow) close();
+    });
+
+    // Clicks on result titles
     document.addEventListener('click', (e) => {
         const title = e.target.closest('.result-link');
-        if (!title) return;
-        const item = title.closest('[data-result-url]');
-        if (!item) return;
+        const url = title?.closest('[data-result-url]')?.dataset.resultUrl;
+        if (!url) return;
         e.preventDefault();
-        const url     = item.dataset.resultUrl || '';
-        const t       = item.dataset.resultTitle || '';
-        const snippet = item.dataset.resultSnippet || '';
-        // Mark as visited immediately
         visitedUrls.add(url);
         title.classList.add('visited');
-        openPageViewer(url, t, snippet);
+        window.history.pushState({ fromResults: true }, '', sitePath(url));
+        showSite(url);
     });
+
+    // Opened from a shared link
+    const shared = siteFromPath();
+    if (shared) showSite(shared);
 })();
