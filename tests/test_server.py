@@ -72,6 +72,13 @@ class AlertTest(unittest.TestCase):
         self.fail("Cerebras", 402)
         self.assertEqual(self.sent, [("Cerebras", 402)])
 
+    def test_low_credit_warns_early_without_hiding_the_real_alarm(self):
+        slow = lambda: s.HTTPError("u", 429, "", {}, __import__("io").BytesIO(b"while you have less than $10.0 in credit"))
+        with mock.patch.object(s, "urlopen", side_effect=lambda *a, **k: (_ for _ in ()).throw(slow())), mock.patch.object(s.time, "sleep"):
+            self.assertRaises(s.ProviderError, REAL_REPLICATE, "p", "1:1")
+        self.fail("Replicate", 402)
+        self.assertEqual(self.sent, [("Replicate", None), ("Replicate", 402)])
+
     def test_email_text(self):
         mails = []
         class SMTP:

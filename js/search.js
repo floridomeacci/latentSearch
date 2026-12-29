@@ -213,7 +213,7 @@ async function showWebResults(query, page) {
     const imageHighlights = [];
 
     // Results are written from top to bottom, one after another, however quickly they arrive
-    const PACE = 130;
+    const PACE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 130;
     let nextAt = 0;
     const placeResult = (data) => {
         const now = performance.now();

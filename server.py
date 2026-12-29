@@ -279,42 +279,45 @@ def _service_ok(name: str) -> None:
     _failures[name] = 0
 
 
-def _service_failed(name: str, exc: Exception) -> None:
-    """Count a failure and email the owner when it looks lasting. Never raises."""
+def _service_failed(name: str, exc: Exception, low: bool = False) -> None:
+    """Count a failure and email the owner when it looks lasting, or when credit is `low`. Never raises."""
     code = getattr(exc, "code", None) or getattr(exc.__cause__, "code", None)
     account = code in (401, 402, 403)  # no credit or a refused key: waiting will not help
     try:
         with _alert_lock:
-            _failures[name] += 1
-            if not ALERT_EMAIL or not (account or _failures[name] >= ALERT_AFTER):
+            _failures[name] += not low
+            if not ALERT_EMAIL or not (low or account or _failures[name] >= ALERT_AFTER):
                 return
-            key = f"alert:{name}"
-            if time.time() - (_cache_get(key) or 0) < ALERT_EVERY:
+            key = f"alert:{name}:low" if low else f"alert:{name}"
+            if time.time() - (_cache_get(key) or 0) < ALERT_EVERY * (7 if low else 1):
                 return
             _cache_put(key, time.time())
-        threading.Thread(target=_send_alert, args=(name, code, str(exc)), daemon=True).start()
+        threading.Thread(target=_send_alert, args=(name, code, str(exc), low), daemon=True).start()
     except sqlite3.Error as error:
         print(f"[alert] {error}")
 
 
-def _send_alert(name: str, code: int | None, detail: str) -> None:
+def _send_alert(name: str, code: int | None, detail: str, low: bool = False) -> None:
     effect, link = SERVICES[name]
     reason = {402: "The credit has run out.", 401: "The key is refused.", 403: "Access is refused."}.get(
         code, f"It failed {ALERT_AFTER} times in a row. This can be an outage or low credit.")
+    subject = "needs a top-up" if code == 402 else "is not working"
+    if low:
+        reason, effect, subject = "Your credit is getting low.", "Some pictures take longer to appear.", "credit is low"
     mail = EmailMessage()
-    mail["Subject"] = f"LatentSearch: {name} " + ("needs a top-up" if code == 402 else "is not working")
+    mail["Subject"] = f"LatentSearch: {name} {subject}"
     mail["From"], mail["To"] = ALERT_FROM, ALERT_EMAIL
     mail["Date"], mail["Message-ID"] = formatdate(), make_msgid(domain="latentsearch.net")
     mail.set_content(f"{reason}\n\nWhat visitors notice: {effect}\n\nCheck your balance: {link}\n\n"
                      f"Error: {detail[:200]}\nTime: {_now()}\n\n"
-                     f"You get at most one email a day about {name}.\n")
+                     f"You get at most one email a {'week about low credit' if low else 'day about this'}.\n")
     try:
         with smtplib.SMTP("127.0.0.1", 25, timeout=15) as smtp:
             smtp.send_message(mail)
         print(f"[alert] emailed about {name}")
     except (OSError, smtplib.SMTPException) as exc:
         print(f"[alert] could not send: {exc}")
-        _cache_put(f"alert:{name}", 0)  # try again at the next failure
+        _cache_put(f"alert:{name}:low" if low else f"alert:{name}", 0)  # try again at the next failure
 
 
 # ---------------------------------------------------------------------------
@@ -882,6 +885,8 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
         except HTTPError as exc:
             detail = exc.read().decode(errors="replace")[:300]
             print(f"[replicate] {exc.code} (attempt {attempt + 1}): {detail}")
+            if exc.code == 429 and "in credit" in detail:  # Replicate slows us down when credit runs low
+                _service_failed("Replicate", ProviderError(detail), low=True)
             if exc.code != 429:  # anything else may already have been billed
                 raise ProviderError(f"Replicate returned {exc.code}") from exc
             retry_after = exc.headers.get("Retry-After", "")
