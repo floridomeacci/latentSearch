@@ -325,7 +325,7 @@ def stream_writer(messages, temperature, max_tokens, fast=True):
                 choices = json.loads(data).get("choices") or []
                 piece = choices[0].get("delta", {}).get("content") if choices else None
                 if piece:
-                    yield piece
+                    yield piece.translate(_PLAIN)
     except (OSError, ValueError) as exc:
         raise ProviderError(f"Text stream failed: {exc}") from exc
 
@@ -646,6 +646,8 @@ Rules:
 - Focus on: {style['angle']}
 - {style['snippet_rule']}
 - Invent every site: plausible names and domains that do not belong to real companies or publications
+- Site names are memorable and different from each other; do not build them all from the query's words
+- {VOICE}
 - favicon is a single emoji
 - Make page {page} clearly different from other pages
 - Any date is within the three months before today
@@ -991,6 +993,15 @@ def _clean_page(data) -> dict | None:
     }
 
 
+VOICE = (
+    "Write like a real person with a point of view who knows this subject: concrete details, names, places, "
+    "numbers, small opinions, a dry joke now and then. Vary sentence length and headline shapes. Avoid stock phrases "
+    "such as 'step-by-step guide', 'ultimate guide', 'tips & tricks', 'discover', 'explore', 'unlock' and 'dive into'."
+)
+# Typographic characters some models scatter around, which many web fonts lack
+_PLAIN = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " ", "\u2009": " "})
+
+
 def generate_page_content(url: str, title: str, snippet: str, identity: dict | None = None) -> dict:
     context = ""
     if identity:
@@ -1015,7 +1026,7 @@ def generate_page_content(url: str, title: str, snippet: str, identity: dict | N
         '],'
         '"footer":"short footer text"}\n\n'
         "Write specific content matching the topic, in the language of the title. No lorem ipsum. "
-        "Keep every paragraph to 30-45 words."
+        "All three sections are required, each with two paragraphs of 45-70 words. " + VOICE
     )
     messages = [
         {
@@ -1029,7 +1040,7 @@ def generate_page_content(url: str, title: str, snippet: str, identity: dict | N
     ]
     for fast in (True, False):
         try:
-            content = _clean_page(json.loads(_answer(_writer_open(messages, 0.6, 2000, False, fast))))
+            content = _clean_page(json.loads(_answer(_writer_open(messages, 0.8, 2500, False, fast)).translate(_PLAIN)))
             if content:
                 return {"content": content}
         except ValueError:
