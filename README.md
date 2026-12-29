@@ -10,6 +10,8 @@ The browser sends a query to the Python API, which keeps provider credentials on
 
 Generated sites open at their own address, such as `latentsearch.net/tin-toys.com/history`, which can be shared and refreshed. Only addresses that appeared in a search result exist. `vercel.json` sends them to the search page; `_SITE_PATH` in `server.py` does the same locally, so change both together.
 
+The interface follows how images are generated: things appear out of noise. `js/home.js` moves the homepage points with WebGL, and `js/denoise.js` shows static in place of a picture until it has loaded. Both respect the reduced-motion setting.
+
 ## Tech stack
 
 | Area | Technology |

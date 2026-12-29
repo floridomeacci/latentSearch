@@ -1,7 +1,7 @@
 // Run with: node --test tests/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildSite, spin, contrast, WHEEL } = require('../js/sitewheel.js');
+const { buildSite, siteIcon, spin, contrast, WHEEL } = require('../js/sitewheel.js');
 
 const page = {
     brand: 'Tin Toy Times', tagline: 'Wind them up', nav: ['Home', 'Robots', 'Trains', 'Contact'],
@@ -47,4 +47,12 @@ test('generated text cannot inject markup, and missing fields are fine', () => {
     });
     assert.ok(!html.includes('<script>alert'));
     for (const c of [undefined, null, {}, { sections: 'x', nav: 'y' }]) assert.ok(buildSite('u', c).html.includes('</html>'));
+});
+
+test('site icon is stable, and the site name cannot inject markup', () => {
+    for (let i = 0; i < 300; i++) {
+        const icon = siteIcon(`https://site-${i}.com/`, '<b>');
+        assert.equal(icon, siteIcon(`https://site-${i}.com/`, '<b>'));
+        assert.ok(!icon.includes('<b>') && !icon.includes('><<'));
+    }
 });

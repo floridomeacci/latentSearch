@@ -217,6 +217,13 @@
     }
 
     // ── Page ────────────────────────────────────────────────────────────────
+    /** A small tile with the logo and colours a site will have when it is opened. */
+    function siteIcon(url, name) {
+        const { mark, colors } = spin(hash(String(url)));
+        const inner = MARKS[mark] || `<text x="16" y="23" text-anchor="middle" font-size="20" font-weight="700">${esc(String(name || '?').trim()[0])}</text>`;
+        return `<svg class="site-icon" viewBox="-8 -8 48 48" aria-hidden="true" style="background:${colors.primary};color:${colors.primaryFg}" fill="currentColor">${inner}</svg>`;
+    }
+
     function buildSite(url, content) {
         const c = content || {};
         const d = spin(hash(String(url)));
@@ -421,5 +428,6 @@ ol.text{list-style:none;max-width:none;display:grid;gap:18px;grid-template-colum
 `.replace(/\n/g, '');
 
     root.buildSite = buildSite;
-    if (typeof module !== 'undefined') module.exports = { buildSite, spin, contrast, WHEEL };
+    root.siteIcon = siteIcon;
+    if (typeof module !== 'undefined') module.exports = { buildSite, siteIcon, spin, contrast, WHEEL };
 })(typeof window === 'undefined' ? globalThis : window);

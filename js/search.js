@@ -147,7 +147,7 @@ async function showWebResults(query, page) {
     if (!query) {
         if (statsEl) statsEl.textContent = '';
         if (highlightsContainer) highlightsContainer.innerHTML = '';
-        if (resultsEl) resultsEl.innerHTML = '<p style="color:#70757a;padding:20px 0;">Enter a search query to see results.</p>';
+        if (resultsEl) resultsEl.innerHTML = '<p class="notice">Enter a search query to see results.</p>';
         return;
     }
 
@@ -157,29 +157,25 @@ async function showWebResults(query, page) {
         if (resultsEl) {
             resultsEl.innerHTML = renderWebResultsHtml(cachedWeb.results);
         }
-        renderImageHighlights(query, highlightsContainer, cachedWeb.imageHighlights || []);
+        renderImageHighlights(query, highlightsContainer, cachedWeb.imageHighlights || [], 0);
         updatePagination(page);
         if (isLucky) triggerLucky();
         return;
     }
 
     // Show loading skeleton
-    if (highlightsContainer) highlightsContainer.innerHTML = '';
+    renderImageHighlights(query, highlightsContainer, [], 3);
     if (resultsEl) {
-        resultsEl.innerHTML = Array(6).fill('').map(() => `
-            <div class="result-item">
+        resultsEl.innerHTML = Array(5).fill(`
+            <div class="result-item" aria-hidden="true">
                 <div class="result-url-row">
-                    <div class="result-favicon skeleton-shimmer" style="width:28px;height:28px;border-radius:50%;"></div>
-                    <div class="result-site-info">
-                        <div class="skeleton-text skeleton-shimmer" style="width:120px;height:14px;"></div>
-                        <div class="skeleton-text skeleton-shimmer" style="width:200px;height:12px;margin-top:4px;"></div>
-                    </div>
+                    <div class="site-icon skeleton"></div>
+                    <div class="result-site-info"><div class="skeleton" style="width:110px"></div><div class="skeleton" style="width:190px"></div></div>
                 </div>
-                <div class="skeleton-text skeleton-shimmer" style="width:80%;height:20px;margin:8px 0 4px;"></div>
-                <div class="skeleton-text skeleton-shimmer" style="width:100%;height:14px;margin:4px 0;"></div>
-                <div class="skeleton-text skeleton-shimmer" style="width:90%;height:14px;"></div>
-            </div>
-        `).join('');
+                <div class="skeleton" style="width:80%;height:20px"></div>
+                <div class="skeleton"></div>
+                <div class="skeleton" style="width:88%"></div>
+            </div>`).join('');
     }
 
     // Loading status ticker
@@ -221,7 +217,7 @@ async function showWebResults(query, page) {
     let statsText = '';
 
     const showError = (message) => {
-        if (resultsEl) resultsEl.innerHTML = `<p style="color:#ea4335;padding:20px 0;">${escapeHtml(message)}</p>`;
+        if (resultsEl) resultsEl.innerHTML = `<p class="notice">${escapeHtml(message)}</p>`;
     };
 
     try {
@@ -241,7 +237,7 @@ async function showWebResults(query, page) {
                 updatePagination(page);
             } else if (type === 'image') {
                 imageHighlights.push(data);
-                renderImageHighlights(query, highlightsContainer, imageHighlights);
+                renderImageHighlights(query, highlightsContainer, imageHighlights, 3 - imageHighlights.length);
             } else if (type === 'error') {
                 throw new Error(data);
             }
@@ -257,35 +253,47 @@ async function showWebResults(query, page) {
         }
     } finally {
         clearInterval(loadingInterval);
+        renderImageHighlights(query, highlightsContainer, imageHighlights, 0); // drop tiles that never got a picture
         if (!textDone && statsEl) statsEl.textContent = '';
     }
 }
 
-function renderImageHighlights(query, containerEl, images) {
+/** The picture panel: finished images first, then `waiting` tiles of live noise. Finished tiles are left alone. */
+function renderImageHighlights(query, containerEl, images, waiting) {
     if (!containerEl) return;
-    if (!Array.isArray(images) || !images.length) {
+    images = images.slice(0, 3);
+    images.forEach(img => { if (img.url && !imagePool.includes(img.url)) imagePool.push(img.url); });
+    if (!images.length && !waiting) {
         containerEl.innerHTML = '';
         return;
     }
-    // Feed pool
-    images.forEach(img => { if (img.url && !imagePool.includes(img.url)) imagePool.push(img.url); });
-
-    containerEl.innerHTML = `
-        <div class="image-highlights-card">
+    const href = `/search?q=${encodeURIComponent(query)}&tbm=isch`;
+    if (!containerEl.querySelector('.image-highlights-grid')) {
+        containerEl.innerHTML = `
             <div class="image-highlights-header">
-                <div class="image-highlights-title">Images</div>
-                <a class="image-highlights-link" href="/search?q=${encodeURIComponent(query)}&tbm=isch">More images</a>
+                <h2>Images</h2>
+                <a href="${href}">More images</a>
             </div>
-            <div class="image-highlights-grid">
-                ${images.slice(0, 3).map(img => `
-                    <a class="image-highlights-item" href="/search?q=${encodeURIComponent(query)}&tbm=isch">
-                        <img class="image-highlights-thumb" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}" loading="lazy"
-                             onerror="this.style.background='#f1f3f4';this.alt='Failed to load';">
-                    </a>
-                `).join('')}
-            </div>
-        </div>
-    `;
+            <div class="image-highlights-grid"></div>`;
+    }
+    const grid = containerEl.querySelector('.image-highlights-grid');
+    const tiles = [...grid.children];
+    for (let i = 0; i < Math.max(tiles.length, images.length + waiting); i++) {
+        const img = images[i];
+        if (!img) {
+            if (i >= images.length + waiting) tiles[i].remove();
+            else if (!tiles[i]) grid.insertAdjacentHTML('beforeend', '<div class="noise-tile"></div>');
+        } else if (tiles[i]?.tagName !== 'A') {
+            const link = document.createElement('a');
+            link.className = 'noise-tile';
+            link.href = href;
+            link.innerHTML = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}">`;
+            link.firstElementChild.onerror = () => link.remove();
+            if (tiles[i]) tiles[i].replaceWith(link);
+            else grid.append(link);
+        }
+    }
+    denoise(grid);
 }
 
 // ==========================================
@@ -314,7 +322,7 @@ async function showImageResults(query, page) {
     const imageResultsEl = document.getElementById('image-results');
     const viewCacheKey = makeCacheKey('images-view', query, page);
     if (!query) {
-        imageResultsEl.innerHTML = '<p style="color:#70757a;padding:20px 0;">Enter a search query to see image results.</p>';
+        imageResultsEl.innerHTML = '<p class="notice">Enter a search query to see image results.</p>';
         return;
     }
 
@@ -326,15 +334,7 @@ async function showImageResults(query, page) {
             ${filters.map((f, i) => `<button class="filter-chip${i === 0 ? ' active' : ''}">${f}</button>`).join('')}
         </div>
         <div class="image-results-grid" id="image-grid">
-            ${Array(8).fill('').map(() => `
-                <div class="image-card loading-card">
-                    <div class="image-thumb skeleton-shimmer"></div>
-                    <div class="image-card-info">
-                        <div class="skeleton-text skeleton-shimmer"></div>
-                        <div class="skeleton-text short skeleton-shimmer"></div>
-                    </div>
-                </div>
-            `).join('')}
+            ${renderLoadingImageCards(8)}
         </div>
         <div class="load-more-container" id="load-more-container" style="display:none;">
             <button class="load-more-btn" id="load-more-btn">Show more results</button>
@@ -350,6 +350,7 @@ async function showImageResults(query, page) {
     });
 
     const grid = document.getElementById('image-grid');
+    denoise(grid);
     const loadMoreContainer = document.getElementById('load-more-container');
     const loadMoreBtn = document.getElementById('load-more-btn');
 
@@ -357,18 +358,12 @@ async function showImageResults(query, page) {
     let lightboxImages = [];
 
     function renderImageCard(img, searchQuery, idx) {
+        const title = escapeHtml(img.title || searchQuery);
         return `
-            <div class="image-card" data-img-idx="${idx ?? ''}">
-                <img class="image-thumb" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || searchQuery)}" loading="lazy"
-                     onerror="this.style.background='#f1f3f4';this.alt='Failed to load';">
-                <div class="image-card-info">
-                    <div class="image-card-title">${escapeHtml(img.title || searchQuery)}</div>
-                    <div class="image-card-source">
-                        <div class="image-card-source-icon"></div>
-                        AI Generated
-                    </div>
-                </div>
-            </div>
+            <button type="button" class="image-card" data-img-idx="${idx ?? ''}">
+                <span class="noise-tile"><img src="${escapeHtml(img.url)}" alt="${title}" onerror="this.closest('.image-card').remove()"></span>
+                <span class="image-card-title">${title}</span>
+            </button>
         `;
     }
 
@@ -442,15 +437,7 @@ async function showImageResults(query, page) {
     });
 
     function renderLoadingImageCards(count) {
-        return Array(count).fill('').map(() => `
-            <div class="image-card loading-card">
-                <div class="image-thumb skeleton-shimmer"></div>
-                <div class="image-card-info">
-                    <div class="skeleton-text skeleton-shimmer"></div>
-                    <div class="skeleton-text short skeleton-shimmer"></div>
-                </div>
-            </div>
-        `).join('');
+        return '<div class="image-card loading-card"><div class="noise-tile"></div></div>'.repeat(count);
     }
 
     /**
@@ -475,11 +462,12 @@ async function showImageResults(query, page) {
                     grid.appendChild(card.firstElementChild);
                 }
                 images.push(img);
+                denoise(grid);
             });
         } catch (err) {
             console.error('Image error:', err);
             if (!lightboxImages.length) {
-                grid.innerHTML = `<p style="color:#ea4335;padding:20px 0;">${escapeHtml(err.message)}</p>`;
+                grid.innerHTML = `<p class="notice">${escapeHtml(err.message)}</p>`;
             }
         }
         skeletonEls.slice(images.length).forEach(el => el.remove());
@@ -501,6 +489,7 @@ async function showImageResults(query, page) {
             wrapper.innerHTML = renderLoadingImageCards(8);
             const skeletonEls = Array.from(wrapper.children);
             skeletonEls.forEach(el => grid.appendChild(el));
+            denoise(grid);
 
             const newImages = await streamImages(nextPage, 8, skeletonEls);
             if (newImages.length) {
@@ -518,6 +507,7 @@ async function showImageResults(query, page) {
     if (cachedImagesView && Array.isArray(cachedImagesView.images) && cachedImagesView.images.length) {
         lightboxImages = [...cachedImagesView.images];
         grid.innerHTML = lightboxImages.map((img, i) => renderImageCard(img, query, i)).join('');
+        denoise(grid);
         setupLoadMore(cachedImagesView.nextPage || page + 1, cachedImagesView.images);
         return;
     }
@@ -526,7 +516,7 @@ async function showImageResults(query, page) {
     const images = await streamImages(page, 8, Array.from(grid.querySelectorAll('.loading-card')));
     if (!images.length) {
         if (!grid.children.length) {
-            grid.innerHTML = '<p style="color:#ea4335;padding:20px 0;">No images could be generated. Please try again later.</p>';
+            grid.innerHTML = '<p class="notice">No images could be generated. Please try again later.</p>';
         }
         return;
     }
@@ -598,13 +588,13 @@ function renderWebResultsHtml(results) {
                  data-result-title="${safeTitle}"
                  data-result-snippet="${safeSnippet}">
                 <div class="result-url-row">
-                    <div class="result-favicon">${escapeHtml(r.favicon || '🌐')}</div>
+                    ${siteIcon(url, r.siteName || r.domain)}
                     <div class="result-site-info">
                         <span class="result-site-name">${escapeHtml(r.siteName || r.domain || '')}</span>
                         <span class="result-url">${safeUrl}</span>
                     </div>
                 </div>
-                <div class="result-title result-link${visitedUrls.has(url) ? ' visited' : ''}">${safeTitle}</div>
+                <h2 class="result-title"><a class="result-link${visitedUrls.has(url) ? ' visited' : ''}" href="${escapeHtml(sitePath(url))}">${safeTitle}</a></h2>
                 <div class="result-snippet">${safeSnippet}</div>
             </div>
         `;
@@ -773,7 +763,7 @@ function siteFromPath() {
     document.addEventListener('click', (e) => {
         const title = e.target.closest('.result-link');
         const url = title?.closest('[data-result-url]')?.dataset.resultUrl;
-        if (!url) return;
+        if (!url || e.metaKey || e.ctrlKey || e.shiftKey) return; // a new tab was asked for
         e.preventDefault();
         visitedUrls.add(url);
         title.classList.add('visited');

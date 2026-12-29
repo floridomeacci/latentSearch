@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="theme-color" content="#0F0F11">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LatentSearch</title>
@@ -23,16 +24,15 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/css/style.css">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔍</text></svg>">
 </head>
 <body class="results-page">
     <!-- Header -->
     <header class="results-header">
         <div class="results-header-top">
             <a href="/" class="results-logo">
-                <span class="logo-sm-L">L</span><span class="logo-sm-a">a</span><span class="logo-sm-t">t</span><span class="logo-sm-e">e</span><span class="logo-sm-n">n</span><span class="logo-sm-t2">t</span><span class="logo-sm-S">S</span><span class="logo-sm-e2">e</span><span class="logo-sm-a2">a</span><span class="logo-sm-r">r</span><span class="logo-sm-c">c</span><span class="logo-sm-h">h</span>
+                LatentSearch
             </a>
             <div class="results-search-container">
                 <form action="/search" method="GET" id="results-search-form">
@@ -84,7 +84,7 @@
         <!-- Pagination -->
         <div class="pagination" id="pagination">
             <div class="pagination-logo">
-                <span class="logo-sm-L">L</span><span class="logo-sm-a">a</span><span class="logo-sm-t">t</span><span class="logo-sm-e">e</span><span class="logo-sm-n">n</span><span class="logo-sm-t2">t</span><span class="logo-sm-S">S</span><span class="logo-sm-e2">e</span><span class="logo-sm-a2">a</span><span class="logo-sm-r">r</span><span class="logo-sm-c">c</span><span class="logo-sm-h">h</span>
+                LatentSearch
             </div>
             <div class="pagination-links">
                 <span class="page-current">1</span>
@@ -123,6 +123,7 @@
     <script src="/js/config.js"></script>
     <script src="/js/app.js"></script>
     <script src="/js/sitewheel.js"></script>
+    <script src="/js/denoise.js"></script>
     <script src="/js/search.js"></script>
     <script type="module" src="/js/haptics.js"></script>
 </body>

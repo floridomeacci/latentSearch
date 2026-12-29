@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="theme-color" content="#0F0F11">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LatentSearch</title>
@@ -21,20 +22,16 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/style.css">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔍</text></svg>">
 </head>
 <body class="home-page">
-    <!-- Header -->
-    <header class="home-header">
-    </header>
+
+    <canvas id="noise" aria-hidden="true"></canvas>
 
     <!-- Main Content -->
     <main class="home-main">
-        <div class="logo-container">
-            <span class="logo-L">L</span><span class="logo-a">a</span><span class="logo-t">t</span><span class="logo-e">e</span><span class="logo-n">n</span><span class="logo-t2">t</span><span class="logo-S">S</span><span class="logo-e2">e</span><span class="logo-a2">a</span><span class="logo-r">r</span><span class="logo-c">c</span><span class="logo-h">h</span>
-        </div>
+        <h1 class="stage"><span>LatentSearch</span></h1>
         <p class="logo-tagline">The search engine where everything is AI generated.</p>
 
         <div class="search-container">
@@ -68,6 +65,14 @@
             </div>
         </div>
 
+        <nav class="examples" aria-label="Example searches">
+            <a href="/search?q=lighthouse+on+the+moon" data-picture="/assets/home/lighthouse.webp">lighthouse on the moon</a>
+            <a href="/search?q=octopus+chess+champion" data-picture="/assets/home/octopus.webp">octopus chess champion</a>
+            <a href="/search?q=city+inside+a+teapot" data-picture="/assets/home/teapot.webp">city inside a teapot</a>
+            <a href="/search?q=fox+in+a+space+suit" data-picture="/assets/home/fox.webp">fox in a space suit</a>
+            <a href="/search?q=whale+above+a+wheat+field" data-picture="/assets/home/whale.webp">whale above a wheat field</a>
+        </nav>
+
         <div class="language-links">
             <span data-i18n="offeredIn">LatentSearch offered in:</span> <a href="#" class="lang-link" data-lang="en">English</a> <a href="#" class="lang-link" data-lang="es">Español</a> <a href="#" class="lang-link" data-lang="fr">Français</a> <a href="#" class="lang-link" data-lang="de">Deutsch</a> <a href="#" class="lang-link" data-lang="ja">日本語</a>
         </div>
@@ -88,6 +93,7 @@
 
     <script src="js/config.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/home.js"></script>
     <script type="module" src="js/haptics.js"></script>
 </body>
 </html>
