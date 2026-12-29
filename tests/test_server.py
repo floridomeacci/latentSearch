@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server as s
 
 REAL_REPLICATE = s._replicate_image
+REAL_SEND_ALERT = s._send_alert
 
 
 def fake_stream(messages, temperature, max_tokens, fast=True):
@@ -26,6 +27,62 @@ class NetworkTest(unittest.TestCase):
         v4 = (s.socket.AF_INET, 1, 6, "", ("127.0.0.1", 443))
         with mock.patch.object(s, "_getaddrinfo", return_value=[v6, v4]):
             self.assertEqual(s.socket.getaddrinfo("example.com", 443), [v4, v6])
+
+
+class AlertTest(unittest.TestCase):
+    def setUp(self):
+        s._db_init()
+        s._db(lambda c: c.execute("DELETE FROM cache"))
+        s._failures.clear()
+        self.sent = []
+        for name, value in (("ALERT_EMAIL", "owner@example.com"), ("_send_alert", lambda *a: self.sent.append(a[:2]))):
+            p = mock.patch.object(s, name, value); p.start(); self.addCleanup(p.stop)
+
+    def fail(self, name, code=None):
+        exc = s.ProviderError("x")
+        exc.__cause__ = s.HTTPError("u", code, "", {}, None) if code else None
+        s._service_failed(name, exc)
+        for t in threading.enumerate():
+            if t.daemon and "_send_alert" in t.name or "<lambda>" in t.name:
+                t.join(2)
+
+    def test_no_credit_emails_at_once_and_once_a_day(self):
+        for _ in range(4):
+            self.fail("Replicate", 402)
+        self.fail("Cerebras", 401)
+        self.assertEqual(self.sent, [("Replicate", 402), ("Cerebras", 401)])
+        with mock.patch.object(s, "ALERT_EVERY", 0):
+            self.fail("Replicate", 402)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_hiccups_stay_quiet_until_they_last(self):
+        for _ in range(4):
+            self.fail("Cerebras", 503)
+        s._service_ok("Cerebras")
+        for _ in range(4):
+            self.fail("Cerebras")
+        self.assertEqual(self.sent, [])
+        self.fail("Cerebras")
+        self.assertEqual(self.sent, [("Cerebras", None)])
+
+    def test_cerebras_out_of_credit_falls_back_and_emails(self):
+        broke = s.HTTPError("u", 402, "", {}, __import__("io").BytesIO(b"no credit"))
+        with mock.patch.object(s, "CEREBRAS_API_KEY", "x"), mock.patch.object(s, "urlopen", side_effect=[broke, "deepseek"]):
+            self.assertEqual(s._writer_open([], 0, 10, False), "deepseek")
+        self.fail("Cerebras", 402)
+        self.assertEqual(self.sent, [("Cerebras", 402)])
+
+    def test_email_text(self):
+        mails = []
+        class SMTP:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def send_message(self, mail): mails.append(mail)
+        with mock.patch.object(s.smtplib, "SMTP", SMTP):
+            REAL_SEND_ALERT("Replicate", 402, "Replicate returned 402")
+        self.assertIn("top-up", mails[0]["Subject"])
+        self.assertIn("replicate.com/account/billing", mails[0].get_content())
 
 
 class ServerTest(unittest.TestCase):

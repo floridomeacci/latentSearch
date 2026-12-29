@@ -5,7 +5,7 @@
 
 // The effects are decoration: searching must work even if their scripts did not load
 window.denoise ??= () => {};
-window.dissolve ??= () => {};
+window.form ??= () => {};
 window.diffusePage ??= () => ({ finish() {}, stop() {} });
 
 let currentPage = 1;
@@ -161,7 +161,7 @@ async function showWebResults(query, page) {
         if (statsEl) statsEl.textContent = cachedWeb.statsText || '';
         if (resultsEl) {
             resultsEl.innerHTML = renderWebResultsHtml(cachedWeb.results);
-            [...resultsEl.children].forEach(dissolve);
+            [...resultsEl.children].forEach((item, i) => form(item, { delay: i * 70 }));
         }
         renderImageHighlights(query, highlightsContainer, cachedWeb.imageHighlights || [], 0);
         updatePagination(page);
@@ -172,8 +172,8 @@ async function showWebResults(query, page) {
     // Show loading skeleton
     renderImageHighlights(query, highlightsContainer, [], 3);
     if (resultsEl) {
-        resultsEl.innerHTML = '<div class="result-item noise-tile lines" aria-hidden="true"></div>'.repeat(5);
-        denoise(resultsEl);
+        resultsEl.innerHTML = renderDrafts(10);
+        [...resultsEl.children].forEach((draft, i) => form(draft, { draft: true, delay: i * 260 }));
     }
 
     // Loading status ticker
@@ -211,6 +211,26 @@ async function showWebResults(query, page) {
 
     const results = [];
     const imageHighlights = [];
+
+    // Results are written from top to bottom, one after another, however quickly they arrive
+    const PACE = 130;
+    let nextAt = 0;
+    const placeResult = (data) => {
+        const now = performance.now();
+        const delay = Math.max(nextAt - now, 0);
+        nextAt = now + delay + PACE;
+        setTimeout(() => {
+            const draft = resultsEl.querySelector('.draft');
+            const holder = document.createElement('div');
+            holder.innerHTML = renderWebResultsHtml([data]);
+            const item = holder.firstElementChild;
+            if (draft) draft.replaceWith(item); else resultsEl.append(item);
+            form(item, { canvas: draft?.querySelector('canvas') });
+            if (isLucky && item === resultsEl.querySelector('.result-item')) triggerLucky();
+        }, delay);
+    };
+    const clearDrafts = () => setTimeout(
+        () => resultsEl?.querySelectorAll('.draft').forEach(d => d.remove()), Math.max(nextAt - performance.now(), 0) + 50);
     let textDone = false;
     let statsText = '';
 
@@ -221,15 +241,11 @@ async function showWebResults(query, page) {
     try {
         await streamEvents('/api/search/stream', { query, page }, ({ type, data }) => {
             if (type === 'result') {
-                if (!results.length && resultsEl) resultsEl.innerHTML = '';
                 results.push(data);
-                if (resultsEl) {
-                    resultsEl.insertAdjacentHTML('beforeend', renderWebResultsHtml([data]));
-                    dissolve(resultsEl.lastElementChild);
-                }
-                if (results.length === 1 && isLucky) triggerLucky();
+                if (resultsEl) placeResult(data);
             } else if (type === 'text_done') {
                 textDone = true;
+                clearDrafts();
                 clearInterval(loadingInterval);
                 const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
                 const resultCount = (Math.floor(Math.random() * 900) + 100) * 1000000;
@@ -255,7 +271,10 @@ async function showWebResults(query, page) {
     } finally {
         clearInterval(loadingInterval);
         renderImageHighlights(query, highlightsContainer, imageHighlights, 0); // drop tiles that never got a picture
-        if (!textDone && statsEl) statsEl.textContent = '';
+        if (!textDone) {
+            clearDrafts();
+            if (statsEl) statsEl.textContent = '';
+        }
     }
 }
 
@@ -580,6 +599,24 @@ const visitedUrls = new Set();
 
 // Pool of all image URLs generated this session — reused for page placeholders
 const imagePool = [];
+
+/** Stand-in results: unreadable words that hold the place while the real ones are written. */
+function renderDrafts(count) {
+    const word = () => Array.from({ length: 3 + Math.random() * 7 }, () => 'aeionrstlmcdu'[Math.floor(Math.random() * 13)]).join('');
+    const words = (n) => Array.from({ length: n }, word).join(' ');
+    return Array.from({ length: count }, (_, i) => `
+        <div class="result-item draft" aria-hidden="true">
+            <div class="result-url-row">
+                <svg class="site-icon" style="background:#4a4a52"></svg>
+                <div class="result-site-info">
+                    <span class="result-site-name">${word()}</span>
+                    <span class="result-url">${word()}${word()}/${word()}</span>
+                </div>
+            </div>
+            <div class="result-title">${words(5 + i % 3)}</div>
+            <div class="result-snippet">${words(14 + i * 5 % 9)}</div>
+        </div>`).join('');
+}
 
 function renderWebResultsHtml(results) {
     return results.map(r => {

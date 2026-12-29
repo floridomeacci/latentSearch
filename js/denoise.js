@@ -1,7 +1,7 @@
 /* ==========================================
    LatentSearch — things appear out of noise
    denoise(root)      pictures and loading results: floating points that become the image
-   dissolve(element)  a result that has arrived: the points let go of the text
+   form(element)      a search result: the points write its text, first a stand-in, then the real one
    diffusePage(...)   a whole website: the points fly together into its layout, then into the page
    The points themselves are in js/points.js.
    ========================================== */
@@ -54,7 +54,7 @@
         canvas.height = Math.round(height * dpr);
         if (sheet.width < canvas.width) sheet.width = canvas.width;
         if (sheet.height < canvas.height) sheet.height = canvas.height;
-        const tile = { width, height, dpr, cloud: points.cloud(start), swirl: 24, solid: 1, float: 26, landing: 0, leaving: 0, ...options };
+        const tile = { width, height, dpr, cloud: points.cloud(start), swirl: 24, solid: 1, float: 26, landing: 0, leaving: 0, duration: 1100, drafted: 0, ...options };
         tiles.set(canvas, tile);
         if (!looping) { looping = true; requestAnimationFrame(loop); }
         return tile;
@@ -67,8 +67,8 @@
     }
 
     function drawTile(canvas, tile, now) {
-        const progress = tile.landing ? Math.min((now - tile.landing) / 1100, 1) : 0;
-        if (progress === 1 && !tile.leaving) tile.leaving = now;
+        const progress = tile.landing ? Math.min(Math.max(now - tile.landing, 0) / tile.duration, 1) : tile.drafted ? drafting(tile, now) : 0;
+        if (tile.landing && progress === 1 && !tile.leaving) tile.leaving = now;
         const vanish = tile.leaving ? Math.min((now - tile.leaving) / 550, 1) : 0;
         if (vanish === 1) return removeTile(canvas);
         const { bottom, top } = canvas.getBoundingClientRect();
@@ -85,18 +85,86 @@
         if (looping) requestAnimationFrame(loop);
     }
 
-    /** Points gathered where the lines of a result will be. Returns null when there is no room. */
-    function lines(width, height, count) {
-        const rows = [[0, 0, 40, 40, 2], [54, 5, 120, 9, 1], [54, 24, 200, 8, 1], [0, 56, width * 0.8, 20, 5], [0, 92, width, 9, 3], [0, 114, width * 0.86, 9, 3]]
-            .filter(([, y, , h]) => y + h <= height);
-        const draw = rows.flatMap((row, i) => Array(row[4]).fill(i));
-        const out = new Float32Array(count * FIELDS);
-        for (let i = 0; i < count; i++) {
-            const [x, y, w, h] = rows[draw[Math.floor(Math.random() * draw.length)]] || [0, 0, width, height];
-            dust(out, i, x + Math.random() * w, y + Math.random() * h);
+    // ── Search results ──────────────────────────────────────────────────────
+    const RESULT_POINTS = 7000, WORDS = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\s\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+/g;
+    const drafting = (tile, now) => still ? 1 : 0.86 * (1 - Math.exp(-Math.max(now - tile.drafted, 0) / 1000));
+
+    /** The cells covered by the text and icon of `host`, top to bottom, for a fixed number of points. */
+    function written(host) {
+        const width = host.clientWidth, height = host.clientHeight, step = 2, box = host.getBoundingClientRect();
+        const sheet = newCanvas(), ctx = sheet.getContext('2d');
+        sheet.width = width * 2;
+        sheet.height = height * 2;
+        ctx.scale(2, 2);
+        ctx.fillStyle = `rgb(${BACK.map(v => v * 255)})`;
+        ctx.fillRect(0, 0, width, height);
+        const icon = host.querySelector('.site-icon');
+        if (icon) {
+            const at = icon.getBoundingClientRect();
+            ctx.fillStyle = getComputedStyle(icon).backgroundColor;
+            ctx.fillRect(at.left - box.left, at.top - box.top, at.width, at.height);
+        }
+        const texts = document.createTreeWalker(host, NodeFilter.SHOW_TEXT), range = document.createRange();
+        for (let node; (node = texts.nextNode());) {
+            if (!node.data.trim() || node.parentElement.closest('svg')) continue;
+            const style = getComputedStyle(node.parentElement);
+            ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            ctx.fillStyle = style.color;
+            for (const word of node.data.matchAll(WORDS)) {
+                range.setStart(node, word.index);
+                range.setEnd(node, word.index + word[0].length);
+                const at = range.getBoundingClientRect();
+                ctx.fillText(word[0], at.left - box.left, at.top - box.top + ctx.measureText(word[0]).fontBoundingBoxAscent);
+            }
+        }
+        const all = cells(sheet, sheet.width, sheet.height, Math.ceil(width / step), Math.ceil(height / step), step), inked = [];
+        for (let i = 0; i < all.length; i += FIELDS) {
+            if (Math.hypot(all[i + 3] - BACK[0], all[i + 4] - BACK[1], all[i + 5] - BACK[2]) > 0.16) inked.push(i);
+        }
+        if (!inked.length) return null;
+        const out = new Float32Array(RESULT_POINTS * FIELDS);
+        for (let i = 0; i < RESULT_POINTS; i++) {
+            const from = inked[Math.floor(i * inked.length / RESULT_POINTS)];
+            out.set(all.subarray(from, from + FIELDS), i * FIELDS);
         }
         return out;
     }
+
+    /**
+     * Let floating points write a search result.
+     * @param {Element} host
+     * @param {{draft?: boolean, delay?: number, canvas?: Element}} options - `draft`: stand-in text that stays
+     *   unfinished; `delay` in ms; `canvas`: from the draft this result replaces, so its points move on
+     */
+    window.form = function (host, { draft = false, delay = 0, canvas = null } = {}) {
+        points ??= create(sheet);
+        if (!points || (still && !draft) || !host.clientWidth) return;
+        const now = performance.now();
+        let tile = tiles.get(canvas), to;
+        try { to = written(host); } catch (_err) { /* the text simply appears */ }
+        if (!to) return;
+        const width = host.clientWidth, height = host.clientHeight;
+        if (tile) {
+            const at = drafting(tile, now);
+            tile.cloud.aim(place(tile.cloud, at, tile.stagger, tile.swirl), to);
+            const dpr = ratio();
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+            if (sheet.width < canvas.width) sheet.width = canvas.width;
+            if (sheet.height < canvas.height) sheet.height = canvas.height;
+            Object.assign(tile, { width, height, dpr });
+        } else {
+            canvas = newCanvas('points');
+            tile = addTile(canvas, host, scatter(RESULT_POINTS, width, height, 260), { float: 8, stagger: 0.5 });
+            tile.cloud.aim(tile.cloud.from, to);
+        }
+        host.append(canvas);
+        if (draft) { Object.assign(tile, { drafted: now + delay, solid: 0 }); return; }
+        Object.assign(tile, { landing: now + delay, duration: 650, solid: 1 });
+        // The text itself fades in by CSS, so it shows up even if drawing is paused
+        host.style.setProperty('--formed', `${delay + 560}ms`);
+        host.classList.add('forming');
+    };
 
     /** Start the effect on every .noise-tile inside root that doesn't have it yet. */
     window.denoise = function (root) {
@@ -112,10 +180,6 @@
                 if (!canvas) host.append(canvas = newCanvas());
                 const { clientWidth: w, clientHeight: h } = host;
                 if (!w || !h) { canvas.remove(); return; }
-                if (host.classList.contains('lines')) {
-                    addTile(canvas, host, lines(w, h, 1600), { float: 5 });
-                    return;
-                }
                 const step = Math.min(Math.max(w / 72, 3), 7), cols = Math.ceil(w / step), rows = Math.ceil(h / step);
                 tile = addTile(canvas, host, scatter(cols * rows, w, h, w * h / 45), { back: true, step, cols, rows });
             }
@@ -131,15 +195,6 @@
             else image.addEventListener('load', land, { once: true });
             image.addEventListener('error', () => removeTile(canvas), { once: true });
         });
-    };
-
-    window.dissolve = function (element) {
-        points ??= create(sheet);
-        if (still || !points || !element.clientWidth) return;
-        const canvas = newCanvas('points');
-        element.append(canvas);
-        element.classList.add('arriving');
-        addTile(canvas, element, lines(element.clientWidth, element.clientHeight, 1600), { float: 5, leaving: performance.now() });
     };
 
     // ── Whole websites ──────────────────────────────────────────────────────

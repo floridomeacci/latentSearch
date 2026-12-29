@@ -18,6 +18,7 @@ import queue
 import random
 import re
 import secrets
+import smtplib
 import socket
 import sqlite3
 import sys
@@ -25,6 +26,8 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlparse
@@ -71,6 +74,10 @@ DAILY_LIMITS = {
     "page": int(os.environ.get("DAILY_PAGE_LIMIT", "200")),      # page previews
     "image": int(os.environ.get("DAILY_IMAGE_LIMIT", "400")),    # individual images
 }
+
+# Where to write when a paid service stops working. Empty: no emails.
+ALERT_EMAIL = os.environ.get("ALERT_EMAIL", "")
+ALERT_FROM = os.environ.get("ALERT_FROM", "LatentSearch <alerts@latentsearch.net>")
 
 DB_FILE = os.environ.get("QUERY_DB_FILE", "queries.db")
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "media")
@@ -252,13 +259,82 @@ socket.getaddrinfo = _ipv4_first
 
 
 # ---------------------------------------------------------------------------
+# Emails when a paid service stops working
+# ---------------------------------------------------------------------------
+SERVICES = {  # name: (what visitors notice, where to top up)
+    "Cerebras": ("Search results and pages still work, but slower: DeepSeek writes them now.",
+                 "https://cloud.cerebras.ai"),
+    "Replicate": ("No new pictures are made. Saved pictures still show.", "https://replicate.com/account/billing"),
+    "DeepSeek": ("New searches are refused, because DeepSeek does the safety check.",
+                 "https://platform.deepseek.com/top_up"),
+}
+ALERT_AFTER = 5        # failures in a row, so a short hiccup stays quiet
+ALERT_EVERY = 24 * 3600  # seconds between emails about the same service
+
+_failures = collections.Counter()
+_alert_lock = threading.Lock()
+
+
+def _service_ok(name: str) -> None:
+    _failures[name] = 0
+
+
+def _service_failed(name: str, exc: Exception) -> None:
+    """Count a failure and email the owner when it looks lasting. Never raises."""
+    code = getattr(exc, "code", None) or getattr(exc.__cause__, "code", None)
+    account = code in (401, 402, 403)  # no credit or a refused key: waiting will not help
+    try:
+        with _alert_lock:
+            _failures[name] += 1
+            if not ALERT_EMAIL or not (account or _failures[name] >= ALERT_AFTER):
+                return
+            key = f"alert:{name}"
+            if time.time() - (_cache_get(key) or 0) < ALERT_EVERY:
+                return
+            _cache_put(key, time.time())
+        threading.Thread(target=_send_alert, args=(name, code, str(exc)), daemon=True).start()
+    except sqlite3.Error as error:
+        print(f"[alert] {error}")
+
+
+def _send_alert(name: str, code: int | None, detail: str) -> None:
+    effect, link = SERVICES[name]
+    reason = {402: "The credit has run out.", 401: "The key is refused.", 403: "Access is refused."}.get(
+        code, f"It failed {ALERT_AFTER} times in a row. This can be an outage or low credit.")
+    mail = EmailMessage()
+    mail["Subject"] = f"LatentSearch: {name} " + ("needs a top-up" if code == 402 else "is not working")
+    mail["From"], mail["To"] = ALERT_FROM, ALERT_EMAIL
+    mail["Date"], mail["Message-ID"] = formatdate(), make_msgid(domain="latentsearch.net")
+    mail.set_content(f"{reason}\n\nWhat visitors notice: {effect}\n\nCheck your balance: {link}\n\n"
+                     f"Error: {detail[:200]}\nTime: {_now()}\n\n"
+                     f"You get at most one email a day about {name}.\n")
+    try:
+        with smtplib.SMTP("127.0.0.1", 25, timeout=15) as smtp:
+            smtp.send_message(mail)
+        print(f"[alert] emailed about {name}")
+    except (OSError, smtplib.SMTPException) as exc:
+        print(f"[alert] could not send: {exc}")
+        _cache_put(f"alert:{name}", 0)  # try again at the next failure
+
+
+# ---------------------------------------------------------------------------
 # DeepSeek
 # ---------------------------------------------------------------------------
 class ProviderError(Exception):
     pass
 
 
-def _deepseek_open(messages, temperature, max_tokens, stream, as_json, timeout):
+def _deepseek_open(*args):
+    try:
+        response = _deepseek_request(*args)
+    except ProviderError as exc:
+        _service_failed("DeepSeek", exc)
+        raise
+    _service_ok("DeepSeek")
+    return response
+
+
+def _deepseek_request(messages, temperature, max_tokens, stream, as_json, timeout):
     """Open a chat completion, retrying brief provider failures."""
     if not DEEPSEEK_API_KEY:
         raise ProviderError("Missing DEEPSEEK_API_KEY")
@@ -318,10 +394,14 @@ def _writer_open(messages, temperature, max_tokens, stream, fast=True):
         req.add_header("Content-Type", "application/json")
         req.add_header("User-Agent", "text-client/1.0")
         try:
-            return urlopen(req, timeout=15)
+            response = urlopen(req, timeout=15)
+            _service_ok("Cerebras")
+            return response
         except HTTPError as exc:
+            _service_failed("Cerebras", exc)
             print(f"[cerebras] {exc.code}, using DeepSeek: {exc.read().decode(errors='replace')[:300]}")
         except OSError as exc:
+            _service_failed("Cerebras", exc)
             print(f"[cerebras] {exc}, using DeepSeek")
     return _deepseek_open(messages, temperature, max_tokens, stream, True, 60)
 
@@ -882,7 +962,12 @@ def generate_image(query: str, variation: int) -> dict | None:
                      "high detail, clean subject separation"]
             aspect_ratio = ASPECT_RATIOS[variation % len(ASPECT_RATIOS)]
             started = time.monotonic()
-            data = _replicate_image(", ".join(parts), aspect_ratio)
+            try:
+                data = _replicate_image(", ".join(parts), aspect_ratio)
+            except (ProviderError, OSError) as exc:
+                _service_failed("Replicate", exc)
+                raise
+            _service_ok("Replicate")
             generated = time.monotonic()
             verdict = moderate_image(data)
             print(f"[image] generated in {generated - started:.1f}s, checked in {time.monotonic() - generated:.1f}s")

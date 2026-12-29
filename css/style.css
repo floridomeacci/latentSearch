@@ -234,11 +234,11 @@ input { border: none; outline: none; font: inherit; caret-color: var(--red-text)
 .noise-tile img { transition: transform .6s var(--out); }
 a:hover > img, .image-card:hover img { transform: scale(1.04); }
 
-.noise-tile.lines { aspect-ratio: auto; height: 126px; overflow: visible; background: none; }
-
 /* Points on top of something that is about to appear (js/denoise.js) */
 canvas.points { position: absolute; inset: 0; z-index: 5; width: 100%; height: 100%; pointer-events: none; }
-.arriving > :not(canvas) { animation: arrive .7s var(--out); }
+.forming > :not(canvas) { animation: arrive .35s var(--formed, 0s) both; }
+.draft { color: var(--muted); pointer-events: none; user-select: none; }
+.draft > :not(canvas) { opacity: 0; }
 @keyframes arrive { from { opacity: 0; } }
 
 .pagination { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 12px 0; }
