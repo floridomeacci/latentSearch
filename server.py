@@ -19,6 +19,7 @@ import random
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 import unicodedata
@@ -78,6 +79,7 @@ MAX_BODY_BYTES = 16 * 1024
 MAX_PAGE = 50
 MAX_IMAGES_PER_REQUEST = 8
 IMAGE_STEPS = 3
+IMAGE_TIMEOUT = 150  # seconds, below the 210 allowed by nginx
 HIGHLIGHT_COUNT = 3
 
 
@@ -688,12 +690,14 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
             "disable_safety_checker": False,
         }
     }).encode()
-    auth = {"Authorization": f"Bearer {REPLICATE_API_TOKEN}"}
+    # Replicate's firewall rejects Python's default client name.
+    auth = {"Authorization": f"Bearer {REPLICATE_API_TOKEN}", "User-Agent": "image-client/1.0"}
+    deadline = time.monotonic() + IMAGE_TIMEOUT
 
     prediction = None
     for attempt in range(3):
         req = Request(IMAGE_MODEL_URL, data=body, method="POST",
-                      headers={**auth, "Content-Type": "application/json", "Prefer": "wait"})
+                      headers={**auth, "Content-Type": "application/json", "Prefer": "wait=20"})
         try:
             with urlopen(req, timeout=90) as resp:
                 prediction = json.loads(resp.read())
@@ -708,11 +712,20 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
     if prediction is None:
         raise ProviderError("Replicate is rate limiting requests")
 
-    deadline = time.monotonic() + 60
-    while prediction.get("status") in {"starting", "processing"} and time.monotonic() < deadline:
-        time.sleep(1)
-        with urlopen(Request(prediction["urls"]["get"], headers=auth), timeout=30) as resp:
-            prediction = json.loads(resp.read())
+    urls = prediction.get("urls", {})
+    while prediction.get("status") in {"starting", "processing"}:
+        if time.monotonic() > deadline:
+            try:  # do not pay for a picture nobody will see
+                urlopen(Request(urls["cancel"], data=b"", method="POST", headers=auth), timeout=10).close()
+            except OSError as exc:
+                print(f"[replicate] could not cancel: {exc}")
+            raise ProviderError("Replicate took too long")
+        time.sleep(1.5)
+        try:
+            with urlopen(Request(urls["get"], headers=auth), timeout=15) as resp:
+                prediction = json.loads(resp.read())
+        except (OSError, ValueError) as exc:
+            print(f"[replicate] status check failed, trying again: {exc}")
 
     output = prediction.get("output")
     image_url = output[0] if isinstance(output, list) and output else output
@@ -1224,6 +1237,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)  # show log lines right away
     PORT = int(os.environ.get("PORT", "8180"))
     _db_init()
     threading.Thread(target=_privacy_loop, daemon=True).start()

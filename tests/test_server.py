@@ -150,14 +150,25 @@ class ServerTest(unittest.TestCase):
             {"status": "processing", "output": None, "urls": {"get": "https://r/poll"}},
             {"status": "succeeded", "output": ["https://r/img.jpg"]},
         ]
+        failures = [OSError("hiccup")]
         def urlopen(req, timeout=None):
             if isinstance(req, str):
                 return io.BytesIO(b"JPEG")
+            self.assertIn("image-client", req.get_header("User-agent"))
+            if req.full_url.endswith("/cancel"):
+                sent.append("cancel")
+                return io.BytesIO()
+            if req.full_url == "https://r/poll" and failures:
+                raise failures.pop()
             sent.append(json.loads(req.data) if req.data else None)
             return io.BytesIO(json.dumps(replies.pop(0)).encode())
         with mock.patch.object(s, "urlopen", urlopen), mock.patch.object(s.time, "sleep"):
             self.assertEqual(REAL_REPLICATE("a cat", "1:1"), b"JPEG")
-        self.assertEqual(sent[0]["input"]["num_inference_steps"], s.IMAGE_STEPS)
+            self.assertEqual(sent[0]["input"]["num_inference_steps"], s.IMAGE_STEPS)
+            replies.append({"status": "starting", "urls": {"get": "https://r/poll", "cancel": "https://r/cancel"}})
+            with mock.patch.object(s, "IMAGE_TIMEOUT", -1), self.assertRaises(s.ProviderError):
+                REAL_REPLICATE("a cat", "1:1")
+            self.assertEqual(sent[-1], "cancel")
 
     def test_bad_input(self):
         self.assertEqual(self.req("POST", "/api/search", {"query": "x" * 201})[0], 400)
