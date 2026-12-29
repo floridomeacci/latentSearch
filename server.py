@@ -681,7 +681,7 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
         "input": {
             "images": [],
             "prompt": prompt,
-            "go_fast": False,
+            "go_fast": True,
             "aspect_ratio": aspect_ratio,
             "output_format": "jpg",
             "output_quality": 95,
@@ -775,8 +775,11 @@ def generate_image(query: str, variation: int) -> dict | None:
                      rng.choice(COMPOSITION_SETUPS), rng.choice(COLOR_GRADES),
                      "high detail, clean subject separation"]
             aspect_ratio = ASPECT_RATIOS[variation % len(ASPECT_RATIOS)]
+            started = time.monotonic()
             data = _replicate_image(", ".join(parts), aspect_ratio)
+            generated = time.monotonic()
             verdict = moderate_image(data)
+            print(f"[image] generated in {generated - started:.1f}s, checked in {time.monotonic() - generated:.1f}s")
             if verdict != "safe":  # never saved, never shown
                 print(f"[image check] discarded: {verdict}")
                 if verdict != "unavailable":
