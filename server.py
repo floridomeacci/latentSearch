@@ -56,6 +56,10 @@ ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+# Optional and much faster. When set, it writes results and pages; DeepSeek steps in if it fails.
+CEREBRAS_API_KEY = os.environ.get("CEREBRAS_API_KEY", "")
+CEREBRAS_API_URL = "https://api.cerebras.ai/v1/chat/completions"
+CEREBRAS_MODEL = os.environ.get("CEREBRAS_MODEL", "gpt-oss-120b")
 if DEEPSEEK_MODEL == "deepseek-chat":  # retired alias, may stop resolving at any time
     DEEPSEEK_MODEL = "deepseek-flash"
 IMAGE_MODEL_URL = "https://api.replicate.com/v1/models/black-forest-labs/flux-2-klein-4b/predictions"
@@ -272,17 +276,45 @@ def _deepseek_open(messages, temperature, max_tokens, stream, as_json, timeout):
 
 
 def call_deepseek(messages, temperature=0.7, max_tokens=700, as_json=False, timeout=60) -> str:
+    return _answer(_deepseek_open(messages, temperature, max_tokens, False, as_json, timeout))
+
+
+def _answer(response) -> str:
     try:
-        with _deepseek_open(messages, temperature, max_tokens, False, as_json, timeout) as resp:
+        with response as resp:
             return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-        raise ProviderError(f"Unexpected DeepSeek response: {exc}") from exc
+        raise ProviderError(f"Unexpected answer from the text model: {exc}") from exc
 
 
-def stream_deepseek(messages, temperature, max_tokens):
+def _writer_open(messages, temperature, max_tokens, stream, fast=True):
+    """Open a JSON completion with the fastest writer that works."""
+    if fast and CEREBRAS_API_KEY:
+        req = Request(CEREBRAS_API_URL, method="POST", data=json.dumps({
+            "model": CEREBRAS_MODEL,
+            "messages": messages,
+            "temperature": temperature,
+            "max_completion_tokens": max_tokens + 800,  # it thinks briefly before it writes
+            "reasoning_effort": "low",
+            "stream": stream,
+            "response_format": {"type": "json_object"},
+        }).encode())
+        req.add_header("Authorization", f"Bearer {CEREBRAS_API_KEY}")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("User-Agent", "text-client/1.0")
+        try:
+            return urlopen(req, timeout=15)
+        except HTTPError as exc:
+            print(f"[cerebras] {exc.code}, using DeepSeek: {exc.read().decode(errors='replace')[:300]}")
+        except OSError as exc:
+            print(f"[cerebras] {exc}, using DeepSeek")
+    return _deepseek_open(messages, temperature, max_tokens, stream, True, 60)
+
+
+def stream_writer(messages, temperature, max_tokens, fast=True):
     """Yield text pieces of a JSON completion as they are written."""
     try:
-        with _deepseek_open(messages, temperature, max_tokens, True, True, 60) as resp:
+        with _writer_open(messages, temperature, max_tokens, True, fast) as resp:
             for raw in resp:
                 line = raw.decode("utf-8").strip()
                 if not line.startswith("data:"):
@@ -295,7 +327,7 @@ def stream_deepseek(messages, temperature, max_tokens):
                 if piece:
                     yield piece
     except (OSError, ValueError) as exc:
-        raise ProviderError(f"DeepSeek stream failed: {exc}") from exc
+        raise ProviderError(f"Text stream failed: {exc}") from exc
 
 
 def iter_array_objects(pieces, field: str = "results"):
@@ -626,9 +658,9 @@ Rules:
 def _generate_style(query: str, page: int, style: dict, emit) -> int:
     """Stream one style's results into emit(). Tries again if nothing usable came back."""
     sent = 0
-    for _attempt in range(2):
+    for fast in (True, False):
         try:
-            pieces = stream_deepseek(_search_messages(query, page, style), style["temperature"], 1500)
+            pieces = stream_writer(_search_messages(query, page, style), style["temperature"], 1500, fast)
             for raw in iter_array_objects(pieces):
                 result = _clean_result(raw)
                 if result and sent < style["count"] and emit(result):
@@ -718,6 +750,7 @@ ASPECT_RATIOS = [
 ]
 
 _image_pool = ThreadPoolExecutor(max_workers=8)
+_page_pool = ThreadPoolExecutor(max_workers=8)
 _image_locks: dict[str, threading.Lock] = {}
 _image_locks_guard = threading.Lock()
 
@@ -976,12 +1009,13 @@ def generate_page_content(url: str, title: str, snippet: str, identity: dict | N
         '"nav":["item1","item2","item3","item4","item5"],'
         '"hero":{"headline":"attention-grabbing headline 6-12 words","sub":"supporting sentence 15-25 words"},'
         '"sections":['
-        '{"heading":"first section title","body":"2-3 paragraphs separated by \\n\\n","has_image":true},'
-        '{"heading":"second section title","body":"2-3 paragraphs","quote":"memorable pull quote"},'
-        '{"heading":"third section title","body":"2-3 paragraphs"}'
+        '{"heading":"first section title","body":"2 paragraphs separated by \\n\\n","has_image":true},'
+        '{"heading":"second section title","body":"2 paragraphs","quote":"memorable pull quote"},'
+        '{"heading":"third section title","body":"2 paragraphs"}'
         '],'
         '"footer":"short footer text"}\n\n'
-        "Write specific content matching the topic, in the language of the title. No lorem ipsum."
+        "Write specific content matching the topic, in the language of the title. No lorem ipsum. "
+        "Keep every paragraph to 30-45 words."
     )
     messages = [
         {
@@ -993,16 +1027,15 @@ def generate_page_content(url: str, title: str, snippet: str, identity: dict | N
         },
         {"role": "user", "content": prompt},
     ]
-    for _attempt in range(2):
+    for fast in (True, False):
         try:
-            content = _clean_page(json.loads(call_deepseek(messages, 0.6, 2500, as_json=True)))
+            content = _clean_page(json.loads(_answer(_writer_open(messages, 0.6, 2000, False, fast))))
             if content:
                 return {"content": content}
         except ValueError:
             print("[page] invalid JSON from model")
         except ProviderError as exc:
             print(f"[page] {exc}")
-            break
     return {"error": "Could not generate this page. Please try again."}
 
 
@@ -1275,15 +1308,20 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "This page doesn't exist. Not even here."}, 404)
             return
         url, title, snippet = site["url"], site["title"], site["snippet"]
-        if not self._allowed(f"{url}\n{title}\n{snippet}"):
-            return
+        about = f"{url}\n{title}\n{snippet}"
         key = _cache_key("page", url, title, snippet)
         content = _cache_get(key)
-        if not content:
+        writing = None
+        if not content and not breaks_minor_rule(about) and not _lockout.is_locked(self._client_ip()):
             if not _take_daily("page"):
                 self._send_json({"error": "Daily page limit reached. Try again tomorrow."}, 429)
                 return
-            result = generate_page_content(url, title, snippet, _site_identity(url))
+            # Written during the safety check to save time; nothing is shown or saved unless that passes
+            writing = _page_pool.submit(generate_page_content, url, title, snippet, _site_identity(url))
+        if not self._allowed(about):
+            return
+        if writing:
+            result = writing.result()
             if result.get("error"):
                 self._send_json(result, 503)
                 return

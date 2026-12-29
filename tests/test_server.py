@@ -12,7 +12,7 @@ import server as s
 REAL_REPLICATE = s._replicate_image
 
 
-def fake_stream(messages, temperature, max_tokens):
+def fake_stream(messages, temperature, max_tokens, fast=True):
     text = json.dumps({"results": [
         {"domain": f"site-{int(temperature * 100)}-{i}.com", "path": "/a", "title": 'T {"}', "snippet": "S"}
         for i in range(4)]})
@@ -35,7 +35,7 @@ class ServerTest(unittest.TestCase):
         def replicate(prompt, ratio):
             self.images += 1
             return prompt.encode()
-        for name, fake in (("call_deepseek", deepseek), ("stream_deepseek", fake_stream), ("_replicate_image", replicate)):
+        for name, fake in (("call_deepseek", deepseek), ("stream_writer", fake_stream), ("_replicate_image", replicate)):
             p = mock.patch.object(s, name, fake); p.start(); self.addCleanup(p.stop)
         self.srv = s.ThreadingHTTPServer(("127.0.0.1", 0), s.LatentSearchHandler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -58,7 +58,7 @@ class ServerTest(unittest.TestCase):
         images = [e["data"]["url"] for e in first if e["type"] == "image"]
         self.assertEqual(len(images), 3)
         self.assertEqual(self.req("GET", images[0][images[0].index("/api"):])[0], 200)
-        with mock.patch.object(s, "stream_deepseek", side_effect=AssertionError):
+        with mock.patch.object(s, "stream_writer", side_effect=AssertionError):
             again = self.events("/api/search/stream?query=CAT")
         self.assertEqual(sum(e["type"] == "result" for e in again), 10)
         self.assertEqual(self.images, 3)
@@ -125,6 +125,25 @@ class ServerTest(unittest.TestCase):
             self.assertIsNone(made[0][1])
             self.assertTrue(all(identity["brand"] == "Brand 1" for _, identity in made[1:]))
             self.assertEqual(page("menu.com/login")[0], 404)
+
+    def test_fast_writer_falls_back(self):
+        """Cerebras writes when it has a key; DeepSeek takes over when it fails or writes nonsense."""
+        import io
+        good = json.dumps({"brand": "B", "sections": [{"heading": "H", "body": "B"}]})
+        for cerebras, expected in ((good, ["cerebras"]), ("not json", ["cerebras", "deepseek"]), (None, ["cerebras", "deepseek"])):
+            used = []
+
+            def fake(req, timeout=None):
+                used.append("cerebras" if "cerebras" in req.full_url else "deepseek")
+                text = cerebras if used[-1] == "cerebras" else good
+                if text is None:
+                    raise OSError("down")
+                return io.BytesIO(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
+
+            with mock.patch.object(s, "CEREBRAS_API_KEY", "k"), mock.patch.object(s, "DEEPSEEK_API_KEY", "k"), \
+                    mock.patch.object(s, "urlopen", fake):
+                self.assertEqual(s.generate_page_content("https://a.com/", "T", "S")["content"]["brand"], "B")
+            self.assertEqual(used, expected)
 
     def test_word_rules(self):
         for q in ("naked child", "n4k3d g1rl", "n u d e  teen", "nuuude kid", "nackte Mädchen", "naakt meisje",

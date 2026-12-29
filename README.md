@@ -46,6 +46,8 @@ Run the tests with `python3 -m unittest discover tests` and `node --test tests/*
 |---|---|---|
 | `DEEPSEEK_API_KEY` | Required for text and moderation | None |
 | `REPLICATE_API_TOKEN` | Required for images | None |
+| `CEREBRAS_API_KEY` | Optional: writes results and pages much faster, with DeepSeek as backup | None |
+| `CEREBRAS_MODEL` | Model used with that key | `gpt-oss-120b` |
 | `DEEPSEEK_MODEL` | Text model | `deepseek-flash` |
 | `ADMIN_TOKEN` | Protects the query-history endpoints | Disabled when empty |
 | `PORT` | HTTP port | `8180` |

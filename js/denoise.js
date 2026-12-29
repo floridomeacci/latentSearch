@@ -236,7 +236,7 @@
         };
         // Points land one after another, slower and slower
         const waiting = now => ({ progress: formed ? 0.97 * (1 - Math.exp(-(now - formed) / 3800)) : 0, stagger: 0.75, swirl: 46, solid: 0 });
-        const motion = now => finishing ? { progress: Math.min((now - finishing) / 1200, 1), stagger: 0.5, swirl: 14, solid: Math.min((now - finishing) / 900, 1) } : waiting(now);
+        const motion = now => finishing ? { progress: Math.min((now - finishing) / 800, 1), stagger: 0.5, swirl: 14, solid: Math.min((now - finishing) / 600, 1) } : waiting(now);
 
         function stop() {
             if (stopped) return;
@@ -251,7 +251,7 @@
             if (!canvas.isConnected) return stop();
             const state = motion(now);
             if (finishing && state.progress === 1 && !leaving) leaving = now;
-            const vanish = leaving ? Math.min((now - leaving) / 650, 1) : 0;
+            const vanish = leaving ? Math.min((now - leaving) / 450, 1) : 0;
             if (vanish === 1) return stop();
             pointer.power += ((finishing ? 0 : pointer.wanted) - pointer.power) * 0.08;
             screen.draw(cloud, { width, height, dpr, ...state, vanish, pointer, time: now / 1000, back: leaving ? null : BACK });
