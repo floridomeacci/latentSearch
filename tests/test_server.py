@@ -20,6 +20,14 @@ def fake_stream(messages, temperature, max_tokens, fast=True):
         yield text[i:i + 7]
 
 
+class NetworkTest(unittest.TestCase):
+    def test_ipv4_is_tried_before_ipv6(self):
+        v6 = (s.socket.AF_INET6, 1, 6, "", ("::1", 443, 0, 0))
+        v4 = (s.socket.AF_INET, 1, 6, "", ("127.0.0.1", 443))
+        with mock.patch.object(s, "_getaddrinfo", return_value=[v6, v4]):
+            self.assertEqual(s.socket.getaddrinfo("example.com", 443), [v4, v6])
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         s._db_init()

@@ -18,6 +18,7 @@ import queue
 import random
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -234,6 +235,20 @@ def _privacy_loop() -> None:
         except sqlite3.Error as exc:
             print(f"[privacy] sweep failed: {exc}")
         time.sleep(86400)
+
+
+# ---------------------------------------------------------------------------
+# Network
+# ---------------------------------------------------------------------------
+_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_first(*args, **kwargs):
+    """The host's IPv6 route is dead, and Python would wait seconds for it on every call."""
+    return sorted(_getaddrinfo(*args, **kwargs), key=lambda a: a[0] != socket.AF_INET)
+
+
+socket.getaddrinfo = _ipv4_first
 
 
 # ---------------------------------------------------------------------------
