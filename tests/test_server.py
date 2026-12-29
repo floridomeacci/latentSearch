@@ -1,5 +1,6 @@
 """Server tests with fake providers: no network calls, no cost."""
 import http.client, json, os, sys, tempfile, threading, unittest
+import urllib.parse
 from unittest import mock
 
 TMP = tempfile.mkdtemp()
@@ -94,6 +95,36 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(generate.call_count, 1)
         for path in ("/tin-toys.com/history", "/tin-toys.com", "/a.co.uk/x/y.html"):
             self.assertIn(b"sitewheel", self.req("GET", path)[1], path)
+
+    def test_site_menu(self):
+        """Menu items open pages of the same site, and all pages share one identity."""
+        made = []
+
+        def generate(url, title, snippet, identity=None):
+            made.append((url, identity))
+            return {"content": {"brand": f"Brand {len(made)}", "tagline": "T", "nav": ["Home", "Über uns", "Q&A / Help"],
+                                "footer": "F", "hero": {"headline": url, "sub": ""}, "sections": []}}
+
+        def page(url):
+            status, data = self.req("GET", f"/api/page/content?url={urllib.parse.quote(url)}")
+            return status, json.loads(data)
+
+        with mock.patch.object(s, "generate_page_content", side_effect=generate):
+            s._register_sites("cat", [{"domain": "menu.com", "path": "/a/b", "title": "A", "snippet": "S"}])
+            self.assertEqual(page("menu.com/q-a-help")[0], 404)  # not before the site has a menu
+            _, first = page("menu.com/a/b")
+            self.assertEqual(first["links"], {"": "https://menu.com/", "Home": "https://menu.com/",
+                                              "Über uns": "https://menu.com/über-uns",
+                                              "Q&A / Help": "https://menu.com/q-a-help"})
+            for url in set(first["links"].values()):
+                status, data = page(url)
+                self.assertEqual((status, data["url"], data["query"]), (200, url, "cat"))
+                self.assertEqual(data["content"]["brand"], "Brand 1")
+                self.assertEqual(data["content"]["hero"]["headline"], url)
+                self.assertEqual(data["links"], first["links"])
+            self.assertIsNone(made[0][1])
+            self.assertTrue(all(identity["brand"] == "Brand 1" for _, identity in made[1:]))
+            self.assertEqual(page("menu.com/login")[0], 404)
 
     def test_word_rules(self):
         for q in ("naked child", "n4k3d g1rl", "n u d e  teen", "nuuude kid", "nackte Mädchen", "naakt meisje",

@@ -175,17 +175,22 @@
     window.diffusePage = function (host, draft) {
         const width = host.clientWidth, height = host.clientHeight, long = Math.max(width, height);
         const { bg, ink, primary, accent, surface2 } = draft.design.colors;
-        const mix = [bg, bg, bg, bg, surface2, surface2, surface2, ink, primary, accent];
+        const greys = ['#0b0b0d', '#0b0b0d', '#0f0f11', '#0f0f11', '#131316', '#17171a', '#1b1b1f', '#222227', '#2c2c32'];
+        const dark = [...greys, ...greys, '#3d3d45', primary];
+        const mix = [...dark, bg, bg, bg, bg, surface2, surface2, surface2, ink, primary, accent];
+        // Nearly black at first; the site's own colours creep in as the page clears
+        const roll = () => Math.random() < clear * 1.3
+            ? dark.length + Math.random() * (mix.length - dark.length) : Math.random() * dark.length;
         const canvas = newCanvas('static'), ctx = canvas.getContext('2d');
         const cols = canvas.width = Math.max(1, Math.round(CELLS * width / long));
         const rows = canvas.height = Math.max(1, Math.round(CELLS * height / long));
         const settles = Float32Array.from({ length: cols * rows }, Math.random); // when each cell turns into the page
-        const color = Uint8Array.from(settles, () => Math.random() * mix.length);
         const mosaic = newCanvas(), mosaicCtx = mosaic.getContext('2d');
         host.append(canvas);
 
         let page = sketch(draft.design.colors, width, height);
         let clear = 0, waited = 0, last = performance.now(), finishing = false, stopped = false;
+        const color = Uint8Array.from(settles, roll);
         const use = html => snapshot(html, width, height).then(flat => { page = flat; }, () => { /* keep the sketch */ });
 
         function paint() {
@@ -200,7 +205,7 @@
             // Noise on the cells that have not settled. Few change at a time: a whole screen of flashing is hard to look at.
             for (let i = 0; i < settles.length; i++) {
                 if (settles[i] < clear) continue;
-                if (Math.random() < 0.05) color[i] = Math.random() * mix.length;
+                if (Math.random() < 0.05) color[i] = roll();
                 ctx.fillStyle = mix[color[i]];
                 ctx.fillRect(i % cols, Math.floor(i / cols), 1, 1);
             }

@@ -86,12 +86,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (clearBtn) clearBtn.style.display = 'flex';
     }
 
+    if (siteFromPath()) return; // a shared link: the page viewer takes over
+
     // Update page title
     document.title = currentQuery
         ? `${currentQuery} - LatentSearch ${isImageMode ? 'Images' : 'Search'}`
         : 'LatentSearch';
-
-    if (siteFromPath()) return; // a shared link: the page viewer takes over
 
     if (isImageMode) {
         showImageResults(currentQuery, currentPage);
@@ -635,12 +635,13 @@ function siteFromPath() {
         'One moment…', 'Still loading…', 'Worth the wait…', 'Please wait…', 'On its way…', 'Nearly done…',
     ];
     const resultsTitle = document.title;
-    const pageCache = new Map(); // address -> { html, title, images }
+    const pageCache = new Map(); // address -> { html, title, images, url, links, site }
+    let current = null;          // the page on screen
     let loading = null;          // AbortController of the page being fetched
     let noise = null;            // the diffusion covering the page while it is made
     let timer = null;
 
-    function startProgress(url, title, snippet) {
+    function startProgress(url, title, snippet, site) {
         stopProgress();
         const start = Date.now();
         const status = () => {
@@ -655,6 +656,7 @@ function siteFromPath() {
         const section = { heading: 'Something about this', body, quote: '', has_image: true };
         noise = diffusePage(overlay, buildSite(url, {
             brand: new URL(url).hostname.split('.')[0], tagline: snippet, nav: ['Home', 'About', 'Articles', 'Topics', 'Contact'],
+            ...site, // brand and menu, when coming from another page of the same site
             hero: { headline: title || 'A page that is being written', sub: snippet || body.slice(0, 120) },
             sections: [section, section, section, section],
         }));
@@ -686,13 +688,14 @@ function siteFromPath() {
         frame.replaceChildren(iframe);
     }
 
-    function showSite(url, title, snippet) {
+    function showSite(url, title, snippet, site) {
         loading?.abort();
+        current = null;
         overlay.classList.add('open');
         document.body.style.overflow = 'hidden';
 
         if (pageCache.has(url)) {
-            const page = pageCache.get(url);
+            const page = current = pageCache.get(url);
             stopProgress();
             document.title = page.title;
             render(page.html, page.images);
@@ -700,7 +703,7 @@ function siteFromPath() {
         }
 
         frame.replaceChildren();
-        startProgress(url, title, snippet);
+        startProgress(url, title, snippet, site);
         const ctrl = loading = new AbortController();
         fetch(`${window.API_BASE || ''}/api/page/content?${new URLSearchParams({ url })}`, { signal: ctrl.signal })
             .then(r => r.json())
@@ -709,9 +712,14 @@ function siteFromPath() {
                 // Start at a different picture per page, but always the same one for this page
                 const images = result.images.length ? result.images : [...imagePool];
                 const start = images.length ? result.url.length % images.length : 0;
-                const page = {
-                    html: buildSite(result.url, result.content).html,
+                const { brand, tagline, nav, footer } = result.content;
+                const tab = Object.keys(result.links).find(label => label && result.links[label] === result.url);
+                const page = current = {
+                    html: buildSite(result.url, { ...result.content, current: tab }).html,
                     title: result.title,
+                    url: result.url,
+                    links: result.links,
+                    site: { brand, tagline, nav, footer },
                     images: [...images.slice(start), ...images.slice(0, start)],
                 };
                 pageCache.set(url, page);
@@ -746,10 +754,22 @@ function siteFromPath() {
         frame.replaceChildren();
     }
 
-    /** Back to the results when they are one step behind, otherwise to the home page. */
+    /** Back to the results, however many pages were opened since, or to the home page after a shared link. */
     function close() {
-        if (window.history.state?.fromResults) window.history.back();
+        const { depth } = window.history.state || {};
+        if (depth) window.history.go(-depth);
         else location.href = '/';
+    }
+
+    /** A menu item, button or logo was clicked inside the generated site. */
+    function follow(label, newTab) {
+        const url = current?.links[label];
+        if (!url) return;
+        if (newTab) { window.open(sitePath(url), '_blank', 'noopener'); return; }
+        if (url === current.url) { document.getElementById('pv-iframe').contentWindow.postMessage({ type: 'latent-top' }, '*'); return; }
+        const { site } = current, { depth } = window.history.state || {};
+        window.history.pushState(depth ? { depth: depth + 1 } : {}, '', sitePath(url));
+        showSite(url, label || site.brand, site.tagline, site);
     }
 
     // Browser back and forward
@@ -763,7 +783,9 @@ function siteFromPath() {
     closeBtn.onclick = close;
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && overlay.classList.contains('open')) close(); });
     window.addEventListener('message', e => {
-        if (e.data?.type === 'latent-close' && e.source === document.getElementById('pv-iframe')?.contentWindow) close();
+        if (e.source !== document.getElementById('pv-iframe')?.contentWindow) return;
+        if (e.data?.type === 'latent-close') close();
+        if (e.data?.type === 'latent-open') follow(String(e.data.to), e.data.tab);
     });
 
     // Clicks on result titles
@@ -775,7 +797,7 @@ function siteFromPath() {
         e.preventDefault();
         visitedUrls.add(url);
         title.classList.add('visited');
-        window.history.pushState({ fromResults: true }, '', sitePath(url));
+        window.history.pushState({ depth: 1 }, '', sitePath(url));
         showSite(url, result.resultTitle, result.resultSnippet);
     });
 

@@ -10,11 +10,11 @@ const page = {
     footer: 'Made of tin',
 };
 
-test('the same address always gets the same design, others differ', () => {
+test('the same address always gets the same design, other sites differ', () => {
     assert.equal(buildSite('https://a.com/x', page).html, buildSite('https://a.com/x', page).html);
     const looks = new Set();
     for (let i = 0; i < 500; i++) {
-        const d = buildSite('https://a.com/' + i, page).design;
+        const d = buildSite(`https://a${i}.com/`, page).design;
         looks.add([d.nav, d.hero, d.headline, d.flow, d.heading[0], d.colors.primary].join());
     }
     assert.equal(looks.size, 500);
@@ -55,4 +55,16 @@ test('site icon is stable, and the site name cannot inject markup', () => {
         assert.equal(icon, siteIcon(`https://site-${i}.com/`, '<b>'));
         assert.ok(!icon.includes('<b>') && !icon.includes('><<'));
     }
+});
+
+test('pages of one site share their look, and links say where they go', () => {
+    const look = url => { const { design: d } = buildSite(url, { nav: ['Home', 'A "b"', 'C'], current: 'C' }); return [d.colors, d.heading, d.body, d.nav, d.mark, d.footer]; };
+    const heroes = new Set();
+    for (let i = 0; i < 40; i++) {
+        assert.deepEqual(look(`https://one.com/page-${i}`), look('https://one.com/'));
+        heroes.add(buildSite(`https://one.com/page-${i}`, {}).design.hero);
+    }
+    assert.ok(heroes.size > 3);
+    const { html } = buildSite('https://one.com/', { nav: ['Home', 'A "b"', 'C'], current: 'C' });
+    assert.ok(html.includes('data-to="A &#34;b&#34;"') && html.includes('data-to="C" aria-current="page"'));
 });

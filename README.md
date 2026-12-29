@@ -8,7 +8,7 @@
 
 The browser sends a query to the Python API, which keeps provider credentials on the server and moderates the query. Results are streamed to the browser as they are written, while images are generated in parallel. Queries pass word rules and an AI check, finished images are checked before they are shown, and repeat offenders are locked out for a day. Everything generated is saved, so repeat searches are instant and cost nothing.
 
-Generated sites open at their own address, such as `latentsearch.net/tin-toys.com/history`, which can be shared and refreshed. Only addresses that appeared in a search result exist. `vercel.json` sends them to the search page; `_SITE_PATH` in `server.py` does the same locally, so change both together.
+Generated sites open at their own address, such as `latentsearch.net/tin-toys.com/history`, which can be shared and refreshed. Only addresses that appeared in a search result, or in the menu of such a site, exist. Menu pages are written when someone first opens them; brand, menu and design are the same on every page of a site. `vercel.json` sends them to the search page; `_SITE_PATH` in `server.py` does the same locally, so change both together.
 
 The interface follows how images are generated: things appear out of noise. `js/home.js` moves the homepage points with WebGL, and `js/denoise.js` shows static in place of pictures and results until they arrive. A website's design follows from its address, so while its text is being written the noise already settles into its real layout. Both respect the reduced-motion setting.
 

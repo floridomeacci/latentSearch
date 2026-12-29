@@ -549,15 +549,45 @@ def _site_key(url: str) -> str:
     return "site:" + re.sub(r"(/index)?\.html?$", "", address.rstrip("/")).rstrip("/")
 
 
-def _register_sites(query: str, results: list) -> None:
-    """Remember results by address. Only these addresses can be opened, and the first one keeps it."""
-    rows = [
-        (_site_key(r["domain"] + r["path"]),
-         json.dumps({"url": f"https://{r['domain']}{r['path']}", "title": r["title"],
-                     "snippet": r["snippet"], "query": query}, ensure_ascii=False), _now())
-        for r in results
-    ]
+def _register(pages: list) -> None:
+    """Make pages exist. Only registered addresses can be opened, and the first one to claim an address keeps it."""
+    rows = [(_site_key(p["url"]), json.dumps(p, ensure_ascii=False), _now()) for p in pages]
     _db(lambda c: c.executemany("INSERT OR IGNORE INTO cache (key, value, ts) VALUES (?, ?, ?)", rows))
+
+
+def _register_sites(query: str, results: list) -> None:
+    _register([{"url": f"https://{r['domain']}{r['path']}", "title": r["title"], "snippet": r["snippet"],
+                "query": query} for r in results])
+
+
+_HOME_LABELS = {"home", "homepage", "inicio", "accueil", "startseite", "start", "ホーム"}
+
+
+def _site_identity(url: str, content: dict | None = None) -> dict | None:
+    """What all pages of one site share. The first page that is written decides it."""
+    key = "identity:" + urlparse(url).netloc.lower()
+    if content:
+        shared = {k: content[k] for k in ("brand", "tagline", "nav", "footer") if k in content}
+        _db(lambda c: c.execute("INSERT OR IGNORE INTO cache (key, value, ts) VALUES (?, ?, ?)",
+                                (key, json.dumps(shared, ensure_ascii=False), _now())))
+    return _cache_get(key)
+
+
+def _site_links(site: dict, identity: dict) -> dict:
+    """The pages in a site's menu, as {label: address}. The empty label is the front page. Registers them too."""
+    root = f"https://{urlparse(site['url']).netloc}/"
+    brand, tagline = identity.get("brand", ""), identity.get("tagline", "")
+    links, pages = {"": root}, [{"url": root, "title": brand, "snippet": tagline, "query": site["query"]}]
+    for label in identity.get("nav", []):
+        slug = re.sub(r"\W+", "-", label.lower()).strip("-_")[:60]
+        if label.strip().lower() in _HOME_LABELS or not slug:
+            links[label] = root
+            continue
+        links[label] = root + slug
+        pages.append({"url": root + slug, "title": f"{label} – {brand}", "snippet": f"{label} · {tagline}",
+                      "query": site["query"]})
+    _register(pages)
+    return links
 
 
 def _search_messages(query: str, page: int, style: dict) -> list:
@@ -928,10 +958,18 @@ def _clean_page(data) -> dict | None:
     }
 
 
-def generate_page_content(url: str, title: str, snippet: str) -> dict:
+def generate_page_content(url: str, title: str, snippet: str, identity: dict | None = None) -> dict:
+    context = ""
+    if identity:
+        context = (
+            f"It belongs to the existing site {json.dumps(identity, ensure_ascii=False)}. Keep that brand and menu. "
+            "Write what a visitor expects on this particular page (a front page introduces the site, an about page "
+            "tells its story, a contact page has ways to get in touch, a list page describes its entries). "
+            "Use only made-up contact details.\n"
+        )
     prompt = (
         "Write website content as JSON for this fictional page.\n"
-        f"URL: {url}\nTitle: {title}\nDescription: {snippet}\n"
+        f"URL: {url}\nTitle: {title}\nDescription: {snippet}\n{context}"
         f"Today: {time.strftime('%B %d, %Y', time.gmtime())}\n\n"
         "Output ONLY valid JSON, no markdown, no code fences. Use this exact structure:\n"
         '{"brand":"2-3 word site name","tagline":"short slogan",'
@@ -1245,15 +1283,17 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             if not _take_daily("page"):
                 self._send_json({"error": "Daily page limit reached. Try again tomorrow."}, 429)
                 return
-            result = generate_page_content(url, title, snippet)
+            result = generate_page_content(url, title, snippet, _site_identity(url))
             if result.get("error"):
                 self._send_json(result, 503)
                 return
             content = result["content"]
             _cache_put(key, content)
         _log_query(self._visitor(), "page_content", url, details=content)
+        identity = _site_identity(url, content)
         self._send_json({
-            "url": url, "title": title, "query": site["query"], "content": content,
+            "url": url, "title": title, "query": site["query"], "content": {**content, **identity},
+            "links": _site_links(site, identity),
             "images": [self._absolute(i)["url"] for i in saved_images(site["query"])],
         })
 

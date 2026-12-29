@@ -148,12 +148,15 @@
     };
     const SECTION_LAYOUTS = ['prose', 'aside', 'columns', 'card', 'lead', 'steps', 'number'];
 
-    function spin(seed) {
+    const PER_PAGE = ['hero', 'flow', 'strip', 'closing']; // the rest is the same on every page of a site
+    const siteSeed = url => hash(String(url).replace(/^https?:\/\/(www\.)?/, '').split('/')[0].toLowerCase());
+
+    function spin(seed, pageSeed = seed) {
         const rng = createRng(seed);
         const d = { seed };
         for (const [key, options] of Object.entries(WHEEL)) {
             // Its own generator per key: adding an option here never reshuffles the other choices
-            const r = createRng(hash(key + seed));
+            const r = createRng(hash(key + (PER_PAGE.includes(key) ? pageSeed : seed)));
             d[key] = Array.isArray(options[0]) ? r.weighted(options) : r.pick(options);
         }
         d.dark = rng.bool(0.42);
@@ -171,7 +174,7 @@
         d.heading = rng.pick(HEADINGS);
         d.body = rng.pick(BODIES);
         d.accentFont = rng.pick(ACCENTS.filter(f => f[0] !== d.heading[0]));
-        d.rng = rng;
+        d.rng = createRng(pageSeed);
         return d;
     }
 
@@ -219,14 +222,14 @@
     // ── Page ────────────────────────────────────────────────────────────────
     /** A small tile with the logo and colours a site will have when it is opened. */
     function siteIcon(url, name) {
-        const { mark, colors } = spin(hash(String(url)));
+        const { mark, colors } = spin(siteSeed(url));
         const inner = MARKS[mark] || `<text x="16" y="23" text-anchor="middle" font-size="20" font-weight="700">${esc(String(name || '?').trim()[0])}</text>`;
         return `<svg class="site-icon" viewBox="-8 -8 48 48" aria-hidden="true" style="background:${colors.primary};color:${colors.primaryFg}" fill="currentColor">${inner}</svg>`;
     }
 
     function buildSite(url, content) {
         const c = content || {};
-        const d = spin(hash(String(url)));
+        const d = spin(siteSeed(url), hash(String(url)));
         const brand = String(c.brand || 'Site');
         const nav = (Array.isArray(c.nav) ? c.nav : []).slice(0, 5).map(String);
         while (nav.length < 3) nav.push(['Home', 'About', 'Contact'][nav.length]);
@@ -246,10 +249,10 @@
         const mark = d.mark === 'none' ? '' : `<span class="mark" aria-hidden="true">${d.mark === 'monogram'
             ? `<b>${esc(brand.split(/\s+/).map(w => w[0]).slice(0, 2).join(''))}</b>`
             : `<svg viewBox="0 0 32 32" fill="currentColor">${MARKS[d.mark]}</svg>`}</span>`;
-        const logo = `<a href="#" class="logo">${mark}<span>${esc(brand)}</span></a>`;
-        const button = (label, kind = d.button) => `<a href="#" class="btn btn-${kind} shape-${d.buttonShape} let-${d.lettering}">${esc(label)}${d.buttonIcon ? `<i aria-hidden="true">${d.buttonIcon}</i>` : ''}</a>`;
+        const logo = `<a href="#" data-to="" class="logo">${mark}<span>${esc(brand)}</span></a>`;
+        const button = (label, kind = d.button) => `<a href="#" data-to="${esc(label)}" class="btn btn-${kind} shape-${d.buttonShape} let-${d.lettering}">${esc(label)}${d.buttonIcon ? `<i aria-hidden="true">${d.buttonIcon}</i>` : ''}</a>`;
         const tag = label => `<span class="tag tag-${d.tag} tagshape-${d.tagShape}">${esc(label)}</span>`;
-        const links = (items, numbered) => `<nav class="links">${items.map((n, i) => `<a href="#">${numbered ? `<small>${num(i)}</small>` : ''}${esc(n)}</a>`).join('')}</nav>`;
+        const links = (items, numbered) => `<nav class="links">${items.map((n, i) => `<a href="#" data-to="${esc(n)}"${n === c.current ? ' aria-current="page"' : ''}>${numbered ? `<small>${num(i)}</small>` : ''}${esc(n)}</a>`).join('')}</nav>`;
         const cta = nav[nav.length - 1], rest = nav.slice(0, -1);
 
         const header = {
@@ -297,7 +300,7 @@
             const quote = s.quote ? `<blockquote class="quote q-${quoteStyle}">${esc(s.quote)}</blockquote>` : '';
             return `<section id="s${i}" class="sec sec-${layout}${block ? ' tinted' : ''}${withPicture ? ` has-pic side-${d.rng.bool() ? 'a' : 'b'}` : ''}"${block ? ` style="${colorVars(block)}"` : ''}><div class="sec-in">${heading}${withPicture ? picture(s.heading) : ''}${text}${quote}</div></section>`;
         }).join('');
-        const contents = d.flow === 'contents' ? `<aside class="toc"><b>${esc(nav[0])}</b>${names.map((n, i) => `<a href="#">${num(i)} ${esc(n)}</a>`).join('')}</aside>` : '';
+        const contents = d.flow === 'contents' ? `<aside class="toc"><b>${esc(nav[0])}</b>${names.map((n, i) => `<a href="#" data-section="s${i}">${num(i)} ${esc(n)}</a>`).join('')}</aside>` : '';
 
         const closing = `<section class="close close-${d.closing}"><div><h2>${esc(tagline || headline)}</h2>${button(cta, d.closing === 'band' || d.closing === 'panel' ? 'invert' : d.button)}</div></section>`;
         const foot = `<footer class="foot foot-${d.footer}">${d.footer === 'wordmark' ? `<div class="wordmark" style="--size:${Math.min(24, 96 / (brand.length * d.heading[3])).toFixed(2)}cqi">${esc(brand)}</div>` : logo}${d.footer === 'compact' ? '' : links(nav)}<small>${esc(footnote)}</small></footer>`;
@@ -330,8 +333,11 @@
         return { html, design: d };
     }
 
-    // Runs inside the sandboxed page: links go nowhere, pictures arrive by message
-    const SCRIPT = 'document.addEventListener("click",function(e){if(e.target.closest("a"))e.preventDefault()},true);' +
+    // Runs inside the sandboxed page: links are reported to the viewer, pictures arrive by message
+    const SCRIPT = 'document.addEventListener("click",function(e){var a=e.target.closest("a");if(!a)return;e.preventDefault();' +
+        'if(a.dataset.section)document.getElementById(a.dataset.section).scrollIntoView({behavior:"smooth"});' +
+        'else if("to" in a.dataset)parent.postMessage({type:"latent-open",to:a.dataset.to,tab:e.metaKey||e.ctrlKey},"*")},true);' +
+        'addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.type==="latent-top")scrollTo({top:0,behavior:"smooth"})});' +
         'document.addEventListener("keydown",function(e){if(e.key==="Escape")parent.postMessage({type:"latent-close"},"*")});' +
         'addEventListener("message",function(e){if(!e.data||e.data.type!=="latent-img")return;' +
         'var i=document.querySelector(\'img[data-latent-idx="\'+Number(e.data.idx)+\'"]\');if(!i)return;' +
@@ -416,6 +422,7 @@ ol.text{list-style:none;max-width:none;display:grid;gap:18px;grid-template-colum
 .flow-contents{display:grid;grid-template-columns:250px minmax(0,1fr)}.toc{position:sticky;top:0;align-self:start;padding:var(--v) 0 0 var(--g)}.flow-contents .sec{padding-left:clamp(28px,4vw,60px)}
 .nav-is-rail{display:grid;grid-template-columns:230px minmax(0,1fr)}.nav-rail{flex-direction:column;align-items:flex-start;flex-wrap:nowrap;position:sticky;top:0;height:100vh;padding:2rem 1.6rem;border:0;border-right:var(--b) solid var(--line)}.nav-rail .logo{overflow-wrap:anywhere}.nav-rail .links{flex-direction:column;margin-top:2rem}.nav-rail .meta{margin-top:auto}}
 .flow-rows .sec{border-top:var(--b) solid var(--line);padding-block:calc(var(--v)*.6)}.flow-rows .sec-in{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;max-width:none!important}
+.links a[aria-current]{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:.35em}
 .toc{font-size:.9rem;display:flex;flex-direction:column;gap:.7em}.toc a{color:var(--muted);line-height:1.4}.toc a:hover{color:var(--primary)}
 
 .close h2{font-size:clamp(1.9rem,4.6vw,4.4rem);max-width:18ch}.close>div{display:flex;flex-direction:column;align-items:flex-start;gap:1.6em;max-width:1200px;margin-inline:auto}.close{padding:var(--v) var(--g)}
