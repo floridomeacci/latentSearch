@@ -156,6 +156,7 @@ async function showWebResults(query, page) {
         if (statsEl) statsEl.textContent = cachedWeb.statsText || '';
         if (resultsEl) {
             resultsEl.innerHTML = renderWebResultsHtml(cachedWeb.results);
+            [...resultsEl.children].forEach(dissolve);
         }
         renderImageHighlights(query, highlightsContainer, cachedWeb.imageHighlights || [], 0);
         updatePagination(page);
@@ -166,16 +167,13 @@ async function showWebResults(query, page) {
     // Show loading skeleton
     renderImageHighlights(query, highlightsContainer, [], 3);
     if (resultsEl) {
-        resultsEl.innerHTML = Array(5).fill(`
+        const bar = (width, height) => `<div class="noise-tile bar" style="width:${width};height:${height}px"></div>`;
+        resultsEl.innerHTML = `
             <div class="result-item" aria-hidden="true">
-                <div class="result-url-row">
-                    <div class="site-icon skeleton"></div>
-                    <div class="result-site-info"><div class="skeleton" style="width:110px"></div><div class="skeleton" style="width:190px"></div></div>
-                </div>
-                <div class="skeleton" style="width:80%;height:20px"></div>
-                <div class="skeleton"></div>
-                <div class="skeleton" style="width:88%"></div>
-            </div>`).join('');
+                <div class="result-url-row">${bar('40px', 40)}<div class="result-site-info">${bar('110px', 12)}${bar('190px', 12)}</div></div>
+                ${bar('80%', 24)}${bar('100%', 12)}${bar('88%', 12)}
+            </div>`.repeat(5);
+        denoise(resultsEl);
     }
 
     // Loading status ticker
@@ -225,7 +223,10 @@ async function showWebResults(query, page) {
             if (type === 'result') {
                 if (!results.length && resultsEl) resultsEl.innerHTML = '';
                 results.push(data);
-                if (resultsEl) resultsEl.insertAdjacentHTML('beforeend', renderWebResultsHtml([data]));
+                if (resultsEl) {
+                    resultsEl.insertAdjacentHTML('beforeend', renderWebResultsHtml([data]));
+                    dissolve(resultsEl.lastElementChild);
+                }
                 if (results.length === 1 && isLucky) triggerLucky();
             } else if (type === 'text_done') {
                 textDone = true;
@@ -619,24 +620,15 @@ function siteFromPath() {
 (function setupPageViewer() {
     document.body.insertAdjacentHTML('beforeend', `
         <div class="page-viewer-overlay" id="page-viewer-overlay">
-            <div class="pv-progress-bar" id="pv-progress"><div class="pv-progress-fill" id="pv-progress-fill"></div></div>
-            <div class="pv-gen-overlay" id="pv-gen-overlay">
-                <div class="pv-gen-msg" id="pv-gen-msg">Loading…</div>
-                <div class="pv-gen-timer" id="pv-gen-timer"></div>
-            </div>
             <div class="pv-frame" id="pv-frame"></div>
-            <button class="pv-close" id="pv-close" aria-label="AI generated page. Close"><span>AI generated</span><b aria-hidden="true">&#x2715;</b></button>
+            <button class="pv-close" id="pv-close" aria-label="Close this AI generated page"><span id="pv-status">AI generated</span><b aria-hidden="true">&#x2715;</b></button>
         </div>
     `);
 
     const overlay      = document.getElementById('page-viewer-overlay');
     const frame        = document.getElementById('pv-frame');
     const closeBtn     = document.getElementById('pv-close');
-    const progressBar  = document.getElementById('pv-progress');
-    const progressFill = document.getElementById('pv-progress-fill');
-    const genOverlay   = document.getElementById('pv-gen-overlay');
-    const genMsgEl     = document.getElementById('pv-gen-msg');
-    const genTimerEl   = document.getElementById('pv-gen-timer');
+    const statusEl     = document.getElementById('pv-status');
 
     const genMessages = [
         'Loading…', 'Connecting to server…', 'Fetching content…', 'Retrieving page…', 'Almost there…', 'Hold tight…',
@@ -645,37 +637,38 @@ function siteFromPath() {
     const resultsTitle = document.title;
     const pageCache = new Map(); // address -> { html, title, images }
     let loading = null;          // AbortController of the page being fetched
-    let timers = [];
+    let noise = null;            // the diffusion covering the page while it is made
+    let timer = null;
 
-    function startProgress() {
+    function startProgress(url, title, snippet) {
         stopProgress();
-        const startTime = Date.now();
-        let msgIndex = 0;
-        genMsgEl.textContent = genMessages[0];
-        genTimerEl.textContent = '';
-        genOverlay.classList.add('visible');
-        progressBar.style.display = 'block';
-        progressFill.style.transition = 'none';
-        progressFill.style.width = '0%';
-        requestAnimationFrame(() => {
-            progressFill.style.transition = 'width 20s cubic-bezier(0.05,0.3,0.5,1)';
-            progressFill.style.width = '85%';
-        });
-        timers = [
-            setInterval(() => { genMsgEl.textContent = genMessages[++msgIndex % genMessages.length]; }, 3000),
-            setInterval(() => { genTimerEl.textContent = Math.floor((Date.now() - startTime) / 1000) + 's'; }, 1000),
-        ];
+        const start = Date.now();
+        const status = () => {
+            const seconds = Math.floor((Date.now() - start) / 1000);
+            statusEl.textContent = genMessages[Math.floor(seconds / 3) % genMessages.length] + (seconds ? ` ${seconds}s` : '');
+        };
+        status();
+        timer = setInterval(status, 1000);
+
+        // The address decides the design, so the real layout is known before any text is written
+        const body = 'These words are only here to take up space until the real ones have been written. '.repeat(5);
+        const section = { heading: 'Something about this', body, quote: '', has_image: true };
+        noise = diffusePage(overlay, buildSite(url, {
+            brand: new URL(url).hostname.split('.')[0], tagline: snippet, nav: ['Home', 'About', 'Articles', 'Topics', 'Contact'],
+            hero: { headline: title || 'A page that is being written', sub: snippet || body.slice(0, 120) },
+            sections: [section, section, section, section],
+        }));
     }
 
     function stopProgress() {
-        timers.forEach(clearInterval);
-        timers = [];
-        genOverlay.classList.remove('visible');
-        progressBar.style.display = 'none';
+        clearInterval(timer);
+        statusEl.textContent = 'AI generated';
+        noise?.stop();
+        noise = null;
     }
 
     /** Show html in a brand-new frame: reusing one would add steps to the browser's history. */
-    function render(html, images = []) {
+    function render(html, images = [], onShown) {
         const iframe = document.createElement('iframe');
         iframe.id = 'pv-iframe';
         iframe.className = 'page-viewer-iframe';
@@ -688,24 +681,26 @@ function siteFromPath() {
             images.slice(0, slots).forEach((url, idx) => {
                 iframe.contentWindow?.postMessage({ type: 'latent-img', idx, url }, '*');
             });
+            onShown?.();
         };
         frame.replaceChildren(iframe);
     }
 
-    function showSite(url) {
+    function showSite(url, title, snippet) {
         loading?.abort();
         overlay.classList.add('open');
         document.body.style.overflow = 'hidden';
 
-        const show = page => {
+        if (pageCache.has(url)) {
+            const page = pageCache.get(url);
             stopProgress();
             document.title = page.title;
             render(page.html, page.images);
-        };
-        if (pageCache.has(url)) return show(pageCache.get(url));
+            return;
+        }
 
         frame.replaceChildren();
-        startProgress();
+        startProgress(url, title, snippet);
         const ctrl = loading = new AbortController();
         fetch(`${window.API_BASE || ''}/api/page/content?${new URLSearchParams({ url })}`, { signal: ctrl.signal })
             .then(r => r.json())
@@ -720,7 +715,19 @@ function siteFromPath() {
                     images: [...images.slice(start), ...images.slice(0, start)],
                 };
                 pageCache.set(url, page);
-                show(page);
+                document.title = page.title;
+                // The noise clears once the page behind it is there; slow fonts don't hold it up for long
+                const covering = noise;
+                let shown = false;
+                const reveal = () => {
+                    if (shown || noise !== covering) return;
+                    shown = true;
+                    clearInterval(timer);
+                    statusEl.textContent = 'AI generated';
+                    covering.finish(page.html);
+                };
+                render(page.html, page.images, reveal);
+                setTimeout(reveal, 2500);
             })
             .catch(err => {
                 if (err.name === 'AbortError') return;
@@ -762,13 +769,14 @@ function siteFromPath() {
     // Clicks on result titles
     document.addEventListener('click', (e) => {
         const title = e.target.closest('.result-link');
-        const url = title?.closest('[data-result-url]')?.dataset.resultUrl;
+        const result = title?.closest('[data-result-url]')?.dataset;
+        const url = result?.resultUrl;
         if (!url || e.metaKey || e.ctrlKey || e.shiftKey) return; // a new tab was asked for
         e.preventDefault();
         visitedUrls.add(url);
         title.classList.add('visited');
         window.history.pushState({ fromResults: true }, '', sitePath(url));
-        showSite(url);
+        showSite(url, result.resultTitle, result.resultSnippet);
     });
 
     // Opened from a shared link
