@@ -34,7 +34,7 @@ python3 server.py
 
 Add your `DEEPSEEK_API_KEY` and `REPLICATE_API_TOKEN` to `.env`, then open <http://localhost:8180>. Do not commit `.env` or `queries.db`.
 
-Run the tests with `python3 -m unittest discover tests`. They make no provider calls.
+Run the tests with `python3 -m unittest discover tests` and `node --test tests/*.test.js`. They make no provider calls.
 
 ## Configuration
 
@@ -66,6 +66,7 @@ search.html    Text-results page
 images.html    Image search home page
 privacy.html   Privacy notice
 js/            Browser behavior and API client code
+js/sitewheel.js  Designs each generated website from its address
 css/           Site styles
 ```
 
