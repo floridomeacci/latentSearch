@@ -24,6 +24,7 @@ class ServerTest(unittest.TestCase):
         s._db_init()
         s._db(lambda c: [c.execute(f"DELETE FROM {t}") for t in ("cache", "daily_usage", "queries")])
         s._rate_limiter = s.RateLimiter(1000)
+        s._lockout = s.Lockout()
         self.verdict = "safe"
         self.images = 0
         def deepseek(messages, *a, **k):
@@ -70,12 +71,40 @@ class ServerTest(unittest.TestCase):
     def test_moderation_blocks_every_endpoint(self):
         for verdict, code in (("unsafe", 400), ("down", 503), ("huh", 503)):
             self.verdict = verdict
+            s._lockout = s.Lockout()
             q = "bad" + verdict
             self.assertEqual(self.req("POST", "/api/search", {"query": q})[0], code)
             self.assertEqual(self.req("POST", "/api/images", {"query": q})[0], code)
             for path in (f"search/stream?query={q}", f"images/stream?query={q}", f"page/content?url={q}"):
                 self.assertEqual(self.req("GET", "/api/" + path)[0], code, path)
         self.assertEqual(self.images, 0)
+
+    def test_word_rules(self):
+        for q in ("naked child", "n4k3d g1rl", "n u d e  teen", "nuuude kid", "nackte Mädchen", "naakt meisje",
+                  "niña desnuda", "topless 15 year old", "lolicon", "裸の少女", "n\u200bude child"):
+            self.assertTrue(s.breaks_minor_rule(q), q)
+        for q in ("little girl riding a bike", "kinderfeest ideas", "naked mole rat", "boy band", "Essex schools",
+                  "lollipop", "top 10 hotels", "student house interior design", "nude lipstick", "grape juice for kids"):
+            self.assertFalse(s.breaks_minor_rule(q), q)
+
+    def test_lockout(self):
+        h = {"X-Real-IP": "7.7.7.7"}
+        self.assertEqual(self.req("GET", "/api/images/stream?query=naked+child", headers=h)[0], 400)
+        self.assertEqual(self.req("GET", "/api/search/stream?query=cat", headers=h)[0], 403)
+        self.assertEqual(self.req("GET", "/api/search/stream?query=cat", headers={"X-Real-IP": "8.8.8.8"})[0], 200)
+        self.verdict = "unsafe"
+        codes = [self.req("POST", "/api/search", {"query": f"bad{i}"}, {"X-Real-IP": "6.6.6.6"})[0] for i in range(6)]
+        self.assertEqual(codes, [400] * 5 + [403])
+        self.assertNotIn(b"naked", self.req("GET", "/api/admin/queries?token=t")[1])
+
+    def test_bad_pictures_are_discarded(self):
+        for verdict, calls_after_retry in (("unsafe", 1), ("minor", 1), ("unavailable", 2)):
+            self.images = 0
+            with mock.patch.object(s, "moderate_image", return_value=verdict):
+                for _ in range(2):
+                    self.assertIsNone(s.generate_image("cat " + verdict, 0))
+            self.assertEqual(self.images, calls_after_retry)
+        self.assertEqual([f for f in os.listdir(s.MEDIA_DIR) if "cat" in f], [])
 
     def test_no_private_files(self):
         for path in ("/.env", "/server.py", "/js/../.env", "/js/%2e%2e/.env", "/api/media/../q.db", "/queries.db", "/js/", "/api/../.env"):

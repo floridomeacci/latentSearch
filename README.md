@@ -6,7 +6,7 @@
 
 ## How it works
 
-The browser sends a query to the Python API, which keeps provider credentials on the server and moderates the query. Results are streamed to the browser as they are written, while images are generated in parallel. Everything generated is saved, so repeat searches are instant and cost nothing.
+The browser sends a query to the Python API, which keeps provider credentials on the server and moderates the query. Results are streamed to the browser as they are written, while images are generated in parallel. Queries pass word rules and an AI check, finished images are checked before they are shown, and repeat offenders are locked out for a day. Everything generated is saved, so repeat searches are instant and cost nothing.
 
 ## Tech stack
 
