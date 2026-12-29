@@ -3,6 +3,11 @@
    Streams generated results from the API
    ========================================== */
 
+// The effects are decoration: searching must work even if their scripts did not load
+window.denoise ??= () => {};
+window.dissolve ??= () => {};
+window.diffusePage ??= () => ({ finish() {}, stop() {} });
+
 let currentPage = 1;
 let currentQuery = '';
 let isImageMode = false;

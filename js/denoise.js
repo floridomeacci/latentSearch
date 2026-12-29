@@ -6,7 +6,7 @@
    The points themselves are in js/points.js.
    ========================================== */
 (function () {
-    const { create, place, dust, FIELDS, BACK } = window.Points;
+    const { create, place, dust, FIELDS, BACK } = window.Points || { create: () => null }; // without it everything works, only plainer
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const ratio = () => Math.min(devicePixelRatio || 1, 2);
 

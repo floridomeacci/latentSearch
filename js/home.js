@@ -8,8 +8,8 @@
     const canvas = document.getElementById('noise');
     const input = document.querySelector('.home-page .search-input');
     const examples = [...document.querySelectorAll('.examples a')];
-    const { place, dust, FIELDS, RED, BACK } = window.Points;
-    const points = canvas && window.Points.create(canvas);
+    const { place, dust, FIELDS, RED, BACK, create } = window.Points || {};
+    const points = canvas && create?.(canvas);
     if (!points) return; // the plain text name stays
 
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
