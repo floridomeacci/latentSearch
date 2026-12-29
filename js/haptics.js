@@ -3,7 +3,7 @@
    Uses web-haptics (navigator.vibrate) for mobile
    ========================================== */
 
-import { WebHaptics } from 'https://cdn.jsdelivr.net/npm/web-haptics/dist/index.mjs';
+import { WebHaptics } from 'https://cdn.jsdelivr.net/npm/web-haptics@0.0.6/dist/index.mjs';
 
 const haptics = new WebHaptics();
 

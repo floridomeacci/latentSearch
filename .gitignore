@@ -6,6 +6,8 @@ tok.txt
 *.log
 queries.db
 queries.db-*
+backups/
+media/
 
 # Python
 __pycache__/

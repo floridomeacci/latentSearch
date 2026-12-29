@@ -1,13 +1,20 @@
 /* ==========================================
    LatentSearch — Search Results JS
-   Uses Replicate API via backend proxy
+   Streams generated results from the API
    ========================================== */
 
 let currentPage = 1;
 let currentQuery = '';
 let isImageMode = false;
 let isLucky = false;
-const CACHE_PREFIX = 'latentsearch:v3';
+const CACHE_PREFIX = 'latentsearch:v4';
+
+// Older cache versions hold image links that have since expired
+try {
+    Object.keys(localStorage)
+        .filter(k => k.startsWith('latentsearch:') && !k.startsWith(CACHE_PREFIX))
+        .forEach(k => localStorage.removeItem(k));
+} catch (_err) { /* storage unavailable */ }
 
 function triggerLucky() {
     setTimeout(() => {
@@ -16,30 +23,29 @@ function triggerLucky() {
     }, 400);
 }
 
-// Robust API POST helper: try configured API_BASE first, then fall back to same-origin path
-async function apiPost(path, body) {
-    const primary = (window.API_BASE || '') + path;
-    try {
-        const resp = await fetch(primary, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
+/**
+ * GET an event stream and call onEvent with each JSON message.
+ * Uses fetch rather than EventSource so error messages can be read and a
+ * dropped connection does not silently start a second generation.
+ */
+async function streamEvents(path, params, onEvent) {
+    const resp = await fetch(`${window.API_BASE || ''}${path}?${new URLSearchParams(params)}`);
+    if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || `Request failed (${resp.status})`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        buffer += decoder.decode(value, { stream: true });
+        const messages = buffer.split('\n\n');
+        buffer = messages.pop();
+        messages.forEach(m => {
+            if (m.startsWith('data: ')) onEvent(JSON.parse(m.slice(6)));
         });
-        return resp;
-    } catch (err) {
-        // Primary failed (network/CORS) — retry same-origin
-        try {
-            const resp2 = await fetch(path, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            return resp2;
-        } catch (err2) {
-            // rethrow original error for visibility
-            err2.original = err;
-            throw err2;
-        }
     }
 }
 
@@ -62,34 +68,6 @@ function writeCache(key, value) {
     } catch (_err) {
         // ignore storage failures
     }
-}
-
-function mergeUniqueImages(primaryImages, extraImages) {
-    const merged = [];
-    const seen = new Set();
-
-    [...(primaryImages || []), ...(extraImages || [])].forEach(img => {
-        const key = `${img?.url || ''}|${img?.title || ''}`;
-        if (!img || !img.url || seen.has(key)) return;
-        seen.add(key);
-        merged.push(img);
-    });
-
-    return merged;
-}
-
-function seedImagesCacheFromHighlights(query, highlights) {
-    if (!Array.isArray(highlights) || highlights.length === 0) return;
-
-    const imagesKey = makeCacheKey('images-view', query, 1);
-    const existing = readCache(imagesKey);
-    const merged = mergeUniqueImages(highlights, existing?.images || []);
-
-    writeCache(imagesKey, {
-        images: merged,
-        nextPage: existing?.nextPage || 1,
-        seededFromHighlights: merged.length < 8,
-    });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -235,80 +213,49 @@ async function showWebResults(query, page) {
     updateStatus();
     const loadingInterval = setInterval(updateStatus, 3000);
 
+    const results = [];
+    const imageHighlights = [];
+    let textDone = false;
+    let statsText = '';
+
+    const showError = (message) => {
+        if (resultsEl) resultsEl.innerHTML = `<p style="color:#ea4335;padding:20px 0;">${escapeHtml(message)}</p>`;
+    };
+
     try {
-        const response = await apiPost('/api/search', { query, page });
-        const rawText = await response.text();
-        let data;
-        try {
-            data = JSON.parse(rawText);
-        } catch (parseErr) {
-            throw new Error('Invalid JSON response from server');
-        }
-        const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
-
-        if (!response.ok) {
-            clearInterval(loadingInterval);
-            const serverError = (data && data.error) ? data.error : `Request failed (${response.status})`;
-            if (resultsEl) {
-                resultsEl.innerHTML = `<p style="color:#ea4335;padding:20px 0;">Error: ${escapeHtml(serverError)}</p>`;
+        await streamEvents('/api/search/stream', { query, page }, ({ type, data }) => {
+            if (type === 'result') {
+                if (!results.length && resultsEl) resultsEl.innerHTML = '';
+                results.push(data);
+                if (resultsEl) resultsEl.insertAdjacentHTML('beforeend', renderWebResultsHtml([data]));
+                if (results.length === 1 && isLucky) triggerLucky();
+            } else if (type === 'text_done') {
+                textDone = true;
+                clearInterval(loadingInterval);
+                const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+                const resultCount = (Math.floor(Math.random() * 900) + 100) * 1000000;
+                statsText = `About ${resultCount.toLocaleString()} results (${elapsed} seconds)`;
+                if (statsEl) statsEl.textContent = statsText;
+                updatePagination(page);
+            } else if (type === 'image') {
+                imageHighlights.push(data);
+                renderImageHighlights(query, highlightsContainer, imageHighlights);
+            } else if (type === 'error') {
+                throw new Error(data);
             }
-            if (statsEl) statsEl.textContent = '';
-            return;
+        });
+        if (textDone && results.length) {
+            writeCache(cacheKey, { results, imageHighlights, statsText });
         }
-
-        if (data.error) {
-            clearInterval(loadingInterval);
-            if (resultsEl) {
-                resultsEl.innerHTML = `<p style="color:#ea4335;padding:20px 0;">Error: ${escapeHtml(data.error)}</p>`;
-            }
-            if (statsEl) statsEl.textContent = '';
-            return;
-        }
-
-        const results = normalizeSearchResults(data);
-        const imageHighlights = Array.isArray(data.imageHighlights) ? data.imageHighlights.slice(0, 3) : [];
-
-        if (!Array.isArray(results) || results.length === 0) {
-            clearInterval(loadingInterval);
-            if (statsEl) statsEl.textContent = '';
-            if (resultsEl) {
-                resultsEl.innerHTML = '<p style="color:#70757a;padding:20px 0;">No results found.</p>';
-            }
-            updatePagination(page);
-            return;
-        }
-
-        if (highlightsContainer) {
-            renderImageHighlights(query, highlightsContainer, imageHighlights);
-        }
-
-        const resultCount = (Math.floor(Math.random() * 900) + 100) * 1000000;
-        const statsText = `About ${resultCount.toLocaleString()} results (${elapsed} seconds)`;
-
-        clearInterval(loadingInterval);
-        if (statsEl) {
-            statsEl.textContent = statsText;
-        }
-
-        if (resultsEl) {
-            resultsEl.innerHTML = renderWebResultsHtml(results);
-        }
-
-        // Update pagination
-        updatePagination(page);
-        if (isLucky) triggerLucky();
-
-        renderImageHighlights(query, highlightsContainer, imageHighlights);
-        seedImagesCacheFromHighlights(query, imageHighlights);
-        writeCache(cacheKey, { results, imageHighlights, statsText });
-
     } catch (err) {
-        clearInterval(loadingInterval);
-        if (statsEl) statsEl.textContent = '';
         console.error('Search error:', err);
-        if (resultsEl) {
-            resultsEl.innerHTML = `<p style="color:#ea4335;padding:20px 0;">Failed to fetch results. Is the server running?</p>`;
+        // Keep whatever already arrived; only show the error on an empty page
+        if (!results.length) {
+            showError(err instanceof TypeError ? 'Could not reach the search server. Please try again.' : err.message);
         }
+    } finally {
+        clearInterval(loadingInterval);
+        if (!textDone && statsEl) statsEl.textContent = '';
     }
 }
 
@@ -330,7 +277,7 @@ function renderImageHighlights(query, containerEl, images) {
             <div class="image-highlights-grid">
                 ${images.slice(0, 3).map(img => `
                     <a class="image-highlights-item" href="search.html?q=${encodeURIComponent(query)}&tbm=isch">
-                        <img class="image-highlights-thumb" src="${img.url}" alt="${escapeHtml(img.title || query)}" loading="lazy"
+                        <img class="image-highlights-thumb" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || query)}" loading="lazy"
                              onerror="this.style.background='#f1f3f4';this.alt='Failed to load';">
                     </a>
                 `).join('')}
@@ -410,7 +357,7 @@ async function showImageResults(query, page) {
     function renderImageCard(img, searchQuery, idx) {
         return `
             <div class="image-card" data-img-idx="${idx ?? ''}">
-                <img class="image-thumb" src="${img.url}" alt="${escapeHtml(img.title || searchQuery)}" loading="lazy"
+                <img class="image-thumb" src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title || searchQuery)}" loading="lazy"
                      onerror="this.style.background='#f1f3f4';this.alt='Failed to load';">
                 <div class="image-card-info">
                     <div class="image-card-title">${escapeHtml(img.title || searchQuery)}</div>
@@ -505,78 +452,36 @@ async function showImageResults(query, page) {
     }
 
     /**
-     * Open an SSE stream to /api/images/stream and replace skeleton cards
-     * one-by-one as each image arrives.
+     * Request images and swap each one in for a skeleton card as it arrives.
      * @param {number} streamPage - which page to request
      * @param {number} streamCount - how many images
-     * @param {Element[]} skeletonEls - existing skeleton DOM nodes to replace in order
-     * @param {function} onImage - called with each image object as it arrives
-     * @param {function} onDone - called when stream closes cleanly
+     * @param {Element[]} skeletonEls - skeleton cards to replace in order
+     * @returns {Promise<object[]>} the images that arrived
      */
-    function streamImages(streamPage, streamCount, skeletonEls, onImage, onDone) {
-        const params = new URLSearchParams({ query, page: streamPage, count: streamCount });
-        // Try EventSource to configured API_BASE first; if it errors, fallback to a POST polling
-        let es;
+    async function streamImages(streamPage, streamCount, skeletonEls) {
+        const images = [];
         try {
-            es = new EventSource((window.API_BASE || '') + `/api/images/stream?${params}`);
-        } catch (e) {
-            // EventSource construction can throw in some environments — fall back below
-            es = null;
-        }
-        let localIdx = 0;
-
-        es.onmessage = (event) => {
-            try {
-                const data = JSON.parse(event.data);
-                if (data.done) {
-                    es.close();
-                    onDone();
-                    return;
-                }
-                const lbIdx = lightboxImages.length;
-                lightboxImages.push(data);
-                // Feed shared pool
-                if (data.url && !imagePool.includes(data.url)) imagePool.push(data.url);
+            await streamEvents('/api/images/stream', { query, page: streamPage, count: streamCount }, (img) => {
+                if (img.done) return;
                 const card = document.createElement('div');
-                card.innerHTML = renderImageCard(data, query, lbIdx);
-                const realCard = card.firstElementChild;
-                if (localIdx < skeletonEls.length) {
-                    skeletonEls[localIdx].replaceWith(realCard);
+                card.innerHTML = renderImageCard(img, query, lightboxImages.length);
+                lightboxImages.push(img);
+                if (!imagePool.includes(img.url)) imagePool.push(img.url);
+                if (images.length < skeletonEls.length) {
+                    skeletonEls[images.length].replaceWith(card.firstElementChild);
                 } else {
-                    grid.appendChild(realCard);
+                    grid.appendChild(card.firstElementChild);
                 }
-                localIdx++;
-                onImage(data);
-            } catch (_e) { /* ignore parse errors */ }
-        };
-
-        es.onerror = async () => {
-            try { if (es) es.close(); } catch (_) {}
-            // Remove remaining skeletons
-            skeletonEls.slice(localIdx).forEach(s => s.remove());
-            // Fallback: try POST /api/images to retrieve a batch
-            try {
-                const resp = await apiPost('/api/images', { query, page: streamPage, count: streamCount });
-                const text = await resp.text();
-                const data = JSON.parse(text || '{}');
-                const images = Array.isArray(data.images) ? data.images : [];
-                images.forEach(img => {
-                    const lbIdx = lightboxImages.length;
-                    lightboxImages.push(img);
-                    if (img.url && !imagePool.includes(img.url)) imagePool.push(img.url);
-                    const card = document.createElement('div');
-                    card.innerHTML = renderImageCard(img, query, lbIdx);
-                    const realCard = card.firstElementChild;
-                    grid.appendChild(realCard);
-                    onImage(img);
-                });
-            } catch (_e) {
-                // ignore, we'll just finish
+                images.push(img);
+            });
+        } catch (err) {
+            console.error('Image error:', err);
+            if (!lightboxImages.length) {
+                grid.innerHTML = `<p style="color:#ea4335;padding:20px 0;">${escapeHtml(err.message)}</p>`;
             }
-            onDone();
-        };
-
-        return es;
+        }
+        skeletonEls.slice(images.length).forEach(el => el.remove());
+        return images;
     }
 
     function setupLoadMore(nextStartPage, currentImages) {
@@ -586,93 +491,45 @@ async function showImageResults(query, page) {
         let nextPage = nextStartPage;
         let allImages = Array.isArray(currentImages) ? [...currentImages] : [];
 
-        loadMoreBtn.onclick = () => {
+        loadMoreBtn.onclick = async () => {
             loadMoreBtn.textContent = 'Loading...';
             loadMoreBtn.disabled = true;
 
-            const skeletonHtml = renderLoadingImageCards(8);
             const wrapper = document.createElement('div');
-            wrapper.innerHTML = skeletonHtml;
+            wrapper.innerHTML = renderLoadingImageCards(8);
             const skeletonEls = Array.from(wrapper.children);
-            skeletonEls.forEach(s => grid.appendChild(s));
+            skeletonEls.forEach(el => grid.appendChild(el));
 
-            const newImages = [];
-
-            streamImages(
-                nextPage, 8, skeletonEls,
-                (img) => { newImages.push(img); allImages.push(img); },
-                () => {
-                    nextPage++;
-                    writeCache(viewCacheKey, { images: allImages, nextPage });
-                    loadMoreBtn.textContent = newImages.length ? 'Show more results' : 'No more results';
-                    loadMoreBtn.disabled = false;
-                }
-            );
+            const newImages = await streamImages(nextPage, 8, skeletonEls);
+            if (newImages.length) {
+                nextPage++;
+                allImages = allImages.concat(newImages);
+                writeCache(viewCacheKey, { images: allImages, nextPage });
+            }
+            loadMoreBtn.textContent = newImages.length ? 'Show more results' : 'No more results';
+            loadMoreBtn.disabled = false;
         };
     }
 
-    // ---- Seed from highlights if no images cache yet ----
-    let cachedImagesView = readCache(viewCacheKey);
-
-    if ((!cachedImagesView || !Array.isArray(cachedImagesView.images) || !cachedImagesView.images.length) && page === 1) {
-        const cachedWeb = readCache(makeCacheKey('web', query, 1));
-        if (cachedWeb && Array.isArray(cachedWeb.imageHighlights) && cachedWeb.imageHighlights.length) {
-            seedImagesCacheFromHighlights(query, cachedWeb.imageHighlights);
-            cachedImagesView = readCache(viewCacheKey);
-        }
-    }
-
     // ---- Render from cache ----
+    const cachedImagesView = readCache(viewCacheKey);
     if (cachedImagesView && Array.isArray(cachedImagesView.images) && cachedImagesView.images.length) {
         lightboxImages = [...cachedImagesView.images];
         grid.innerHTML = lightboxImages.map((img, i) => renderImageCard(img, query, i)).join('');
-
-        if (cachedImagesView.seededFromHighlights && page === 1) {
-            if (loadMoreContainer) loadMoreContainer.style.display = 'none';
-
-            // Add skeleton slots for the upcoming 8 images
-            const skeletonHtml = renderLoadingImageCards(8);
-            const wrapper = document.createElement('div');
-            wrapper.innerHTML = skeletonHtml;
-            const skeletonEls = Array.from(wrapper.children);
-            skeletonEls.forEach(s => grid.appendChild(s));
-
-            const seededImages = [...cachedImagesView.images];
-            const fetchedImages = [];
-
-            streamImages(
-                1, 8, skeletonEls,
-                (img) => fetchedImages.push(img),
-                () => {
-                    const merged = mergeUniqueImages(seededImages, fetchedImages);
-                    writeCache(viewCacheKey, { images: merged, nextPage: 2, seededFromHighlights: false });
-                    setupLoadMore(2, merged);
-                }
-            );
-
-            return;
-        }
-
         setupLoadMore(cachedImagesView.nextPage || page + 1, cachedImagesView.images);
         return;
     }
 
-    // ---- Fresh load: show skeletons then stream ----
-    const skeletonEls = Array.from(grid.querySelectorAll('.loading-card'));
-    const collectedImages = [];
-
-    streamImages(
-        page, 8, skeletonEls,
-        (img) => collectedImages.push(img),
-        () => {
-            if (!collectedImages.length) {
-                grid.innerHTML = `<p style="color:#ea4335;padding:20px 0;">Failed to generate images. Is the server running?</p>`;
-                return;
-            }
-            writeCache(viewCacheKey, { images: collectedImages, nextPage: page + 1 });
-            setupLoadMore(page + 1, collectedImages);
+    // ---- Fresh load: show skeletons, then stream ----
+    const images = await streamImages(page, 8, Array.from(grid.querySelectorAll('.loading-card')));
+    if (!images.length) {
+        if (!grid.children.length) {
+            grid.innerHTML = '<p style="color:#ea4335;padding:20px 0;">No images could be generated. Please try again later.</p>';
         }
-    );
+        return;
+    }
+    writeCache(viewCacheKey, { images, nextPage: page + 1 });
+    setupLoadMore(page + 1, images);
 }
 
 // ==========================================
@@ -718,9 +575,7 @@ function updatePagination(activePage) {
 // UTILS
 // ==========================================
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 // Persistent in-memory set of URLs the user has opened
@@ -741,7 +596,7 @@ function renderWebResultsHtml(results) {
                  data-result-title="${safeTitle}"
                  data-result-snippet="${safeSnippet}">
                 <div class="result-url-row">
-                    <div class="result-favicon">${r.favicon || '🌐'}</div>
+                    <div class="result-favicon">${escapeHtml(r.favicon || '🌐')}</div>
                     <div class="result-site-info">
                         <span class="result-site-name">${escapeHtml(r.siteName || r.domain || '')}</span>
                         <span class="result-url">${safeUrl}</span>
@@ -752,33 +607,6 @@ function renderWebResultsHtml(results) {
             </div>
         `;
     }).join('');
-}
-
-function normalizeSearchResults(payload) {
-    if (payload && Array.isArray(payload.results)) {
-        return payload.results;
-    }
-
-    const output = payload ? payload.output : null;
-    if (!output) return [];
-
-    let outputText = output;
-    if (Array.isArray(output)) {
-        outputText = output.join('');
-    } else if (typeof output !== 'string') {
-        outputText = String(output);
-    }
-
-    const start = outputText.indexOf('{');
-    const end = outputText.lastIndexOf('}');
-    if (start === -1 || end === -1 || end <= start) return [];
-
-    try {
-        const parsed = JSON.parse(outputText.slice(start, end + 1));
-        return Array.isArray(parsed.results) ? parsed.results : [];
-    } catch (_err) {
-        return [];
-    }
 }
 
 // ==========================================
@@ -1020,14 +848,14 @@ function normalizeSearchResults(payload) {
         const pal    = _pick(rng, _PALETTES);
         const layout = _pick(rng, _LAYOUTS);
 
-        const esc    = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const esc    = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         const paras  = b => (b || '').split(/\n\n+/).filter(Boolean).map(p => '<p>' + esc(p) + '</p>').join('');
 
         const brand  = esc(c.brand  || 'Site');
         const navItems = (c.nav || ['Home', 'About', 'Articles', 'Topics', 'Contact']).slice(0, 5);
         const hero   = c.hero || { headline: brand, sub: '' };
         const sects  = Array.isArray(c.sections) ? c.sections : [];
-        const ftxt   = esc(c.footer || '\u00a9 2026 ' + brand);
+        const ftxt   = esc(c.footer || '\u00a9 ' + new Date().getFullYear() + ' ' + (c.brand || 'Site'));
         const df     = "'" + font.d + "',Georgia,serif";
         const bf     = "'" + font.b + "',system-ui,sans-serif";
         const mf     = "'Space Mono','Courier New',monospace";
@@ -1715,7 +1543,7 @@ function normalizeSearchResults(payload) {
                 activeEs = null;
                 if (err.name === 'AbortError') return;
                 finishProgress();
-                iframe.srcdoc = '<html><body style="font-family:sans-serif;padding:40px;color:#ea4335;"><h2>Could not load page</h2><p>' + err.message + '</p></body></html>';
+                iframe.srcdoc = '<html><body style="font-family:sans-serif;padding:40px;color:#ea4335;"><h2>Could not load page</h2><p>' + escapeHtml(err.message) + '</p></body></html>';
             });
     }
 

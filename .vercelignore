@@ -1,0 +1,8 @@
+# Vercel hosts only the static site; the API runs on its own server
+server.py
+tests/
+backups/
+media/
+*.db
+*.log
+.env*

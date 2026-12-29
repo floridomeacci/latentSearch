@@ -6,19 +6,17 @@
 
 ## How it works
 
-The browser sends a query to the Python API. The API keeps provider credentials on the server, moderates the query, requests generated results from Replicate, and returns the response to the browser. Text search, images, and page previews use separate model endpoints.
+The browser sends a query to the Python API, which keeps provider credentials on the server and moderates the query. Results are streamed to the browser as they are written, while images are generated in parallel. Everything generated is saved, so repeat searches are instant and cost nothing.
 
 ## Tech stack
 
 | Area | Technology |
 |---|---|
 | Interface | Vanilla HTML, CSS, and JavaScript |
-| Local server | Python 3 standard library and `ThreadingHTTPServer` |
-| Serverless adapter | Python on Vercel |
-| Text generation | Meta Llama 4 Scout through Replicate |
-| Image generation | z-image-turbo through Replicate |
-| Page previews | DeepSeek V3 through Replicate |
-| Moderation | Llama Guard 3 through Replicate |
+| API | Python 3 standard library and SQLite |
+| Text, page previews, moderation | DeepSeek Flash |
+| Image generation | FLUX.1 schnell through Replicate |
+| Hosting | Static site on Vercel, API on a Hetzner server |
 | Touch feedback | web-haptics |
 
 [![Tech stack: Python, JavaScript, HTML, and CSS](https://skillicons.dev/icons?i=py,js,html,css)](https://skillicons.dev)
@@ -34,35 +32,44 @@ cp .env.example .env
 python3 server.py
 ```
 
-Add a valid `REPLICATE_API_TOKEN` to `.env`, then open <http://localhost:8180>. Do not commit `.env` or any generated request logs.
+Add your `DEEPSEEK_API_KEY` and `REPLICATE_API_TOKEN` to `.env`, then open <http://localhost:8180>. Do not commit `.env` or `queries.db`.
+
+Run the tests with `python3 -m unittest discover tests`. They make no provider calls.
 
 ## Configuration
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `REPLICATE_API_TOKEN` | Required provider token | None |
-| `ADMIN_TOKEN` | Protects the local search-log endpoint | Disabled when empty |
-| `PORT` | Local HTTP port | `8180` |
-| `DAILY_SEARCH_LIMIT` | Daily text-search cap | `500` |
-| `DAILY_PAGE_LIMIT` | Daily page-preview cap | `200` |
-| `DAILY_IMAGE_LIMIT` | Daily image-request cap | `400` |
-| `GEN_LOG_FILE` | Generated-content log path | `query_generations.log` |
+| `DEEPSEEK_API_KEY` | Required for text and moderation | None |
+| `REPLICATE_API_TOKEN` | Required for images | None |
+| `DEEPSEEK_MODEL` | Text model | `deepseek-flash` |
+| `ADMIN_TOKEN` | Protects the query-history endpoints | Disabled when empty |
+| `PORT` | HTTP port | `8180` |
+| `HOST` | Address to listen on | `127.0.0.1` |
+| `PURGE_RAW_IPS` | `off` keeps IPs stored by older versions | `on` |
+| `DAILY_SEARCH_LIMIT` | New searches per day | `500` |
+| `DAILY_PAGE_LIMIT` | New page previews per day | `200` |
+| `DAILY_IMAGE_LIMIT` | New images per day, counted individually | `400` |
+| `QUERY_DB_FILE` | Query history, cache and usage counts | `queries.db` |
+| `MEDIA_DIR` | Generated images | `media` |
+| `MEDIA_MAX_MB` | Image storage cap; the oldest are removed first | `1024` |
 
 The application also applies a per-IP request limit and response security headers. These controls supplement, but do not replace, protection at the hosting layer.
 
 ## Project structure
 
 ```text
-api/index.py   Vercel adapter for the Python handler
-server.py      API proxy, local server, moderation, and request limits
+server.py      API: generation, moderation, limits, cache; also serves the site locally
+tests/         Server tests
 index.html     Search home page
 search.html    Text-results page
-images.html    Image-results page
+images.html    Image search home page
+privacy.html   Privacy notice
 js/            Browser behavior and API client code
 css/           Site styles
 ```
 
-The Vercel configuration serves static files from the repository and rewrites `/api/*` requests to the Python adapter.
+Vercel serves the static files only (see `.vercelignore`). `server.py` runs separately behind nginx, which must set `X-Real-IP` and turn off response buffering.
 
 ## Support
 

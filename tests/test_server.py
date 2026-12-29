@@ -1,0 +1,140 @@
+"""Server tests with fake providers: no network calls, no cost."""
+import http.client, json, os, sys, tempfile, threading, unittest
+from unittest import mock
+
+TMP = tempfile.mkdtemp()
+os.environ.update(QUERY_DB_FILE=f"{TMP}/q.db", MEDIA_DIR=f"{TMP}/media", ADMIN_TOKEN="t",
+                  DEEPSEEK_API_KEY="x", REPLICATE_API_TOKEN="x")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import server as s
+
+REAL_REPLICATE = s._replicate_image
+
+
+def fake_stream(messages, temperature, max_tokens):
+    text = json.dumps({"results": [
+        {"domain": f"site-{int(temperature * 100)}-{i}.com", "path": "/a", "title": 'T {"}', "snippet": "S"}
+        for i in range(4)]})
+    for i in range(0, len(text), 7):
+        yield text[i:i + 7]
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        s._db_init()
+        s._db(lambda c: [c.execute(f"DELETE FROM {t}") for t in ("cache", "daily_usage", "queries")])
+        s._rate_limiter = s.RateLimiter(1000)
+        self.verdict = "safe"
+        self.images = 0
+        def deepseek(messages, *a, **k):
+            if self.verdict == "down":
+                raise s.ProviderError("down")
+            return self.verdict
+        def replicate(prompt, ratio):
+            self.images += 1
+            return prompt.encode()
+        for name, fake in (("call_deepseek", deepseek), ("stream_deepseek", fake_stream), ("_replicate_image", replicate)):
+            p = mock.patch.object(s, name, fake); p.start(); self.addCleanup(p.stop)
+        self.srv = s.ThreadingHTTPServer(("127.0.0.1", 0), s.LatentSearchHandler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close); self.addCleanup(self.srv.shutdown)
+
+    def req(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None, headers or {})
+        r = c.getresponse(); data = r.read(); c.close()
+        return r.status, data
+
+    def events(self, path):
+        status, data = self.req("GET", path)
+        self.assertEqual(status, 200, data)
+        return [json.loads(l[6:]) for l in data.decode().split("\n\n") if l]
+
+    def test_stream_then_cache(self):
+        first = self.events("/api/search/stream?query=cat")
+        self.assertEqual(sum(e["type"] == "result" for e in first), 10)
+        images = [e["data"]["url"] for e in first if e["type"] == "image"]
+        self.assertEqual(len(images), 3)
+        self.assertEqual(self.req("GET", images[0][images[0].index("/api"):])[0], 200)
+        with mock.patch.object(s, "stream_deepseek", side_effect=AssertionError):
+            again = self.events("/api/search/stream?query=CAT")
+        self.assertEqual(sum(e["type"] == "result" for e in again), 10)
+        self.assertEqual(self.images, 3)
+
+    def test_image_count_clamped_and_capped(self):
+        with mock.patch.dict(s.DAILY_LIMITS, image=10):
+            for page in (1, 2, 3):
+                self.req("POST", "/api/images", {"query": "cat", "count": 9999, "page": page})
+        self.assertEqual(self.images, 10)
+
+    def test_moderation_blocks_every_endpoint(self):
+        for verdict, code in (("unsafe", 400), ("down", 503), ("huh", 503)):
+            self.verdict = verdict
+            q = "bad" + verdict
+            self.assertEqual(self.req("POST", "/api/search", {"query": q})[0], code)
+            self.assertEqual(self.req("POST", "/api/images", {"query": q})[0], code)
+            for path in (f"search/stream?query={q}", f"images/stream?query={q}", f"page/content?url={q}"):
+                self.assertEqual(self.req("GET", "/api/" + path)[0], code, path)
+        self.assertEqual(self.images, 0)
+
+    def test_no_private_files(self):
+        for path in ("/.env", "/server.py", "/js/../.env", "/js/%2e%2e/.env", "/api/media/../q.db", "/queries.db", "/js/", "/api/../.env"):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+        for path in ("/", "/search?q=x", "/privacy", "/js/search.js"):
+            self.assertEqual(self.req("GET", path)[0], 200, path)
+        with mock.patch.object(s, "_SERVE_STATIC", False):
+            self.assertEqual(self.req("GET", "/js/search.js")[0], 404)
+
+    def test_head_reveals_nothing(self):
+        for path in ("/.env", "/server.py"):
+            self.assertEqual(self.req("HEAD", path)[0], 501, path)
+
+    def test_privacy(self):
+        s._db(lambda c: c.executemany("INSERT INTO queries (ts, ip, endpoint, query) VALUES (?,?,'search',?)",
+              [(s._now(), "1.2.3.4", "raw"), ("2020-01-01T00:00:00Z", "v_old", "old"), (s._now(), "v_new", "new")]))
+        with mock.patch.object(s, "PURGE_RAW_IPS", False):
+            s._privacy_sweep()
+        self.assertEqual(s._db(lambda c: c.execute("SELECT ip FROM queries ORDER BY id").fetchall()),
+                         [("1.2.3.4",), (None,), ("v_new",)])
+        s._privacy_sweep()
+        self.assertEqual(s._db(lambda c: c.execute("SELECT query, ip FROM queries ORDER BY id").fetchall()),
+                         [("raw", None), ("old", None), ("new", "v_new")])
+        self.req("POST", "/api/search", {"query": "cat"}, {"X-Real-IP": "9.9.9.9"})
+        self.assertNotIn(b"9.9.9.9", self.req("GET", "/api/admin/queries?token=t")[1])
+        self.assertEqual(self.req("GET", "/api/admin/queries?token=no")[0], 403)
+
+    def test_rate_limit_ignores_spoofed_headers(self):
+        s._rate_limiter = s.RateLimiter(2)
+        codes = [self.req("GET", "/api/page/content", headers={"X-Real-IP": "5.5.5.5", "CF-Connecting-IP": str(i),
+                 "X-Forwarded-For": str(i)})[0] for i in range(3)]
+        self.assertEqual(codes, [400, 400, 429])
+
+    def test_clean_result(self):
+        self.assertEqual(s._clean_result({"title": "a", "snippet": "b", "url": "https://foo-bar.net/x"})["domain"], "foo-bar.net")
+        for bad in ({}, "x", {"title": "a", "snippet": "b"}, {"title": "a", "snippet": "b", "domain": 'x"><script>.com'}):
+            self.assertIsNone(s._clean_result(bad))
+
+    def test_replicate_call(self):
+        import io
+        sent = []
+        replies = [
+            {"status": "processing", "output": None, "urls": {"get": "https://r/poll"}},
+            {"status": "succeeded", "output": ["https://r/img.jpg"]},
+        ]
+        def urlopen(req, timeout=None):
+            if isinstance(req, str):
+                return io.BytesIO(b"JPEG")
+            sent.append(json.loads(req.data) if req.data else None)
+            return io.BytesIO(json.dumps(replies.pop(0)).encode())
+        with mock.patch.object(s, "urlopen", urlopen), mock.patch.object(s.time, "sleep"):
+            self.assertEqual(REAL_REPLICATE("a cat", "1:1"), b"JPEG")
+        self.assertEqual(sent[0]["input"]["num_inference_steps"], s.IMAGE_STEPS)
+
+    def test_bad_input(self):
+        self.assertEqual(self.req("POST", "/api/search", {"query": "x" * 201})[0], 400)
+        self.assertEqual(self.req("POST", "/api/search", [1])[0], 400)
+        self.assertEqual(self.req("POST", "/api/search", {"query": "x" * 20000})[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

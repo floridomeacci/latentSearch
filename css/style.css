@@ -201,6 +201,8 @@ select:focus-visible {
     letter-spacing: 0.01em;
 }
 .search-input::placeholder { color: rgba(255,255,255,0.35); }
+.results-search-box .search-input { color: #202124; }
+.results-search-box .search-input::placeholder { color: #70757a; }
 .search-right-icons {
     display: flex;
     align-items: center;

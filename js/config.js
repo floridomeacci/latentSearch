@@ -1,10 +1,10 @@
 /* ==========================================
    LatentSearch — API Base Configuration
    ==========================================
-   The Python backend is deployed alongside the frontend on Vercel
-   (see api/index.py and vercel.json), so API calls use the same origin.
-   Set this to an absolute URL only if you move the backend to a
-   separate host (Railway, Render, Fly.io, etc.).
+   The API (server.py) runs on its own host. When the site is opened
+   locally, server.py serves both, so calls go to the same origin.
    ========================================== */
 
-window.API_BASE = 'https://api.latentsearch.net';
+window.API_BASE = ['localhost', '127.0.0.1'].includes(location.hostname)
+    ? ''
+    : 'https://api.latentsearch.net';
