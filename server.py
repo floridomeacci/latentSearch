@@ -58,7 +58,7 @@ DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
 if DEEPSEEK_MODEL == "deepseek-chat":  # retired alias, may stop resolving at any time
     DEEPSEEK_MODEL = "deepseek-flash"
-IMAGE_MODEL_URL = "https://api.replicate.com/v1/models/black-forest-labs/flux-schnell/predictions"
+IMAGE_MODEL_URL = "https://api.replicate.com/v1/models/black-forest-labs/flux-2-klein-4b/predictions"
 
 # Global daily caps across all visitors. Only new generations count, not cache hits.
 DAILY_LIMITS = {
@@ -78,7 +78,6 @@ MAX_QUERY_LEN = 200
 MAX_BODY_BYTES = 16 * 1024
 MAX_PAGE = 50
 MAX_IMAGES_PER_REQUEST = 8
-IMAGE_STEPS = 3
 IMAGE_TIMEOUT = 150  # seconds, below the 210 allowed by nginx
 HIGHLIGHT_COUNT = 3
 
@@ -680,14 +679,13 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
         raise ProviderError("Missing REPLICATE_API_TOKEN")
     body = json.dumps({
         "input": {
+            "images": [],
             "prompt": prompt,
+            "go_fast": False,
             "aspect_ratio": aspect_ratio,
-            "num_outputs": 1,
-            "go_fast": True,
             "output_format": "jpg",
-            "output_quality": 80,
-            "num_inference_steps": IMAGE_STEPS,
-            "disable_safety_checker": False,
+            "output_quality": 95,
+            "output_megapixels": "0.25",
         }
     }).encode()
     # Replicate's firewall rejects Python's default client name.
@@ -731,7 +729,8 @@ def _replicate_image(prompt: str, aspect_ratio: str) -> bytes:
     image_url = output[0] if isinstance(output, list) and output else output
     if not isinstance(image_url, str) or not image_url.startswith("https://"):
         raise ProviderError(f"No image ({prediction.get('status')}: {prediction.get('error')})")
-    with urlopen(image_url, timeout=30) as resp:
+    # No API key here: the file host is not Replicate's API.
+    with urlopen(Request(image_url, headers={"User-Agent": auth["User-Agent"]}), timeout=30) as resp:
         return resp.read()
 
 

@@ -15,7 +15,7 @@ The browser sends a query to the Python API, which keeps provider credentials on
 | Interface | Vanilla HTML, CSS, and JavaScript |
 | API | Python 3 standard library and SQLite |
 | Text, page previews, moderation | DeepSeek Flash |
-| Image generation | FLUX.1 schnell through Replicate |
+| Image generation | FLUX.2 klein 4B through Replicate |
 | Hosting | Static site on Vercel, API on a Hetzner server |
 | Touch feedback | web-haptics |
 

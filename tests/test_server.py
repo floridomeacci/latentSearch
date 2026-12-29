@@ -152,7 +152,8 @@ class ServerTest(unittest.TestCase):
         ]
         failures = [OSError("hiccup")]
         def urlopen(req, timeout=None):
-            if isinstance(req, str):
+            if req.full_url == "https://r/img.jpg":
+                self.assertIsNone(req.get_header("Authorization"))
                 return io.BytesIO(b"JPEG")
             self.assertIn("image-client", req.get_header("User-agent"))
             if req.full_url.endswith("/cancel"):
@@ -164,7 +165,7 @@ class ServerTest(unittest.TestCase):
             return io.BytesIO(json.dumps(replies.pop(0)).encode())
         with mock.patch.object(s, "urlopen", urlopen), mock.patch.object(s.time, "sleep"):
             self.assertEqual(REAL_REPLICATE("a cat", "1:1"), b"JPEG")
-            self.assertEqual(sent[0]["input"]["num_inference_steps"], s.IMAGE_STEPS)
+            self.assertEqual(sent[0]["input"]["output_megapixels"], "0.25")
             replies.append({"status": "starting", "urls": {"get": "https://r/poll", "cancel": "https://r/cancel"}})
             with mock.patch.object(s, "IMAGE_TIMEOUT", -1), self.assertRaises(s.ProviderError):
                 REAL_REPLICATE("a cat", "1:1")
