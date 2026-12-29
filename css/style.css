@@ -33,7 +33,6 @@ input { border: none; outline: none; font: inherit; caret-color: var(--red-text)
 .search-input:focus-visible { outline: none; } /* its box shows focus instead */
 
 /* The search box travels from the homepage to the results */
-@view-transition { navigation: auto; }
 .search-box, .results-search-box { view-transition-name: search-box; }
 ::view-transition-group(search-box) { animation-duration: .45s; animation-timing-function: var(--out); }
 ::view-transition-old(search-box), ::view-transition-new(search-box) { height: 100%; }
@@ -321,7 +320,6 @@ canvas.static { position: absolute; inset: 0; z-index: 5; width: 100%; height: 1
     .footer-bottom { padding: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-    @view-transition { navigation: none; }
     *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 

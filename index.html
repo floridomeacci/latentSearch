@@ -2,12 +2,8 @@
 <html lang="en">
 <head>
     <meta name="theme-color" content="#0F0F11">
-    <script>
-        // The browser may skip the animation between pages; that is fine, not an error
-        for (const type of ['pageswap', 'pagereveal']) addEventListener(type, e => {
-            for (const step of ['ready', 'finished', 'updateCallbackDone']) e.viewTransition?.[step].catch(() => {});
-        });
-    </script>
+    <!-- Not in the stylesheet: the browser looks for this before that has loaded -->
+    <style>@media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }</style>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LatentSearch</title>
