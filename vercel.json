@@ -1,14 +1,69 @@
 {
-  "cleanUrls": true,
+  "cleanUrls": false,
   "trailingSlash": false,
   "rewrites": [
     {
+      "source": "/search",
+      "destination": "/search.html"
+    },
+    {
+      "source": "/images",
+      "destination": "/images.html"
+    },
+    {
+      "source": "/about",
+      "destination": "/about.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
       "source": "/:site((?![^/]*\\.(?:py|md|txt|xml|json|php|js|css|env|html?|ico|map|ya?ml|sql|db|log|zip|gz|svg|png|jpe?g|webp|aspx?|jsp|bak)$)[a-z0-9-]+(?:\\.[a-z0-9-]+)+)",
-      "destination": "/search"
+      "destination": "/search.html"
     },
     {
       "source": "/:site([a-z0-9-]+(?:\\.[a-z0-9-]+)+)/:path+",
-      "destination": "/search"
+      "destination": "/search.html"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/index.html",
+      "destination": "/",
+      "permanent": true
+    },
+    {
+      "source": "/:slug(search|images|about|privacy).html",
+      "destination": "/:slug",
+      "permanent": true
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://api.latentsearch.net https://www.latentsearch.net; connect-src 'self' https://api.latentsearch.net https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "microphone=(), camera=(), geolocation=()"
+        }
+      ]
     }
   ]
 }

@@ -7,13 +7,26 @@
     const stage = document.querySelector('.stage');
     const canvas = document.getElementById('noise');
     const input = document.querySelector('.home-page .search-input');
-    const examples = [...document.querySelectorAll('.examples a')];
-    const { place, dust, FIELDS, RED, BACK, create } = window.Points || {};
+    const examples = [...document.querySelectorAll('[data-picture]')];
+    const initial = Math.floor(Math.random() * examples.length);
+    examples.forEach((link, index) => { link.hidden = index !== initial; });
+    const featured = () => examples.find(link => !link.hidden);
+    const another = document.querySelector('.another');
+    another.addEventListener('click', () => {
+        const previous = featured();
+        const next = examples[(examples.indexOf(previous) + 1) % examples.length];
+        previous.hidden = true;
+        next.hidden = false;
+    });
+
+    const { place, FIELDS, create } = window.Points || {};
     const points = canvas && create?.(canvas);
     if (!points) return; // the plain text name stays
 
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const COUNT = innerWidth < 700 ? 11000 : 22000;
+    const ink = [244 / 255, 245 / 255, 247 / 255];
+    const blue = [0.46, 0.49, 1];
     const NAME = 'LatentSearch';
     // ── Subjects ────────────────────────────────────────────────────────────
     let width = 0, height = 0, dpr = 1, area = null;
@@ -26,12 +39,17 @@
         width = host.width; height = host.height;
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
-        area = { x: Math.floor(box.left - host.left), y: Math.floor(box.top - host.top), w: box.width, h: box.height };
+        // Let previews expand upwards without shifting the search field.
+        const bottom = box.bottom - host.top;
+        const h = Math.min(bottom, Math.max(box.height, Math.min(196, innerHeight * .24)));
+        area = { x: box.left - host.left, y: bottom - h, w: box.width, h, fontSize: parseFloat(getComputedStyle(stage).fontSize) };
     }
 
     /** Points that are not part of the subject float around as faint noise. Small screens show fewer. */
     function scatter(list, i) {
-        dust(list, i, Math.random() * width, Math.random() * height, Math.random() < width * height / 190 / (COUNT * 0.3));
+        const visible = Math.random() < Math.min(.09, width * height / (COUNT * 1600));
+        list.set([Math.random() * width, Math.random() * height, visible ? 1 + Math.random() : 0,
+            ...(Math.random() < .6 ? blue : ink), 1], i * FIELDS);
     }
 
     /** Give each found spot to a random point, and turn the rest into dust. */
@@ -46,7 +64,7 @@
     }
 
     /** Walk a grid over the pad, at a spacing that uses most of the points. */
-    function sample(pick, wanted) {
+    function sample(pick, wanted, minPixels = 2) {
         const { data } = ctx.getImageData(0, 0, pad.width, pad.height);
         const scale = pad.width / area.w;
         const read = (x, y) => {
@@ -54,7 +72,7 @@
             return pick(data[at] / 255, data[at + 1] / 255, data[at + 2] / 255, data[at + 3] / 255);
         };
         // Whole screen pixels only, otherwise the grid shows a plaid pattern
-        const whole = step => Math.max(2, Math.ceil(step * dpr)) / dpr;
+        const whole = step => Math.max(minPixels, Math.ceil(step * dpr)) / dpr;
         const scan = step => {
             const size = step * dpr > 4 ? step - 1 / dpr : step; // a gap between small points would dim them
             const spots = [];
@@ -79,7 +97,10 @@
     function textPoints(text) {
         clearPad();
         const words = text.replace(/\s+/g, ' ').trim().slice(0, 80).split(' ');
-        const font = size => { ctx.font = `700 ${size}px Sora, "Plus Jakarta Sans", sans-serif`; };
+        const font = size => {
+            ctx.font = `700 ${size}px "Space Grotesk", Inter, sans-serif`;
+            ctx.letterSpacing = `${-size * .03}px`;
+        };
         const lay = size => {
             font(size);
             const lines = [''];
@@ -90,7 +111,7 @@
             }
             return lines;
         };
-        let size = Math.min(area.h * 0.62, area.w * 0.2), lines = lay(size);
+        let size = area.fontSize, lines = lay(size);
         while (size > 12 && (lines.length * size * 1.08 > area.h || lines.some(l => ctx.measureText(l).width > area.w * 0.98))) {
             size *= 0.94;
             lines = lay(size);
@@ -99,7 +120,7 @@
         ctx.textBaseline = 'alphabetic';
         ctx.fillStyle = '#fff';
         lines.forEach((line, i) => ctx.fillText(line, area.w / 2, area.h - size * 0.26 - (lines.length - 1 - i) * size * 1.08));
-        return sample((r, g, b, a) => a > 0.5 && RED, COUNT * 0.62);
+        return sample((r, g, b, a) => a > 0.4 && ink, COUNT * 0.85, 1);
     }
 
     function picturePoints(image) {
@@ -122,6 +143,7 @@
         started = now;
         duration = ms;
         if (still) draw(now);
+        else wake();
     }
 
     const pictures = new Map();
@@ -156,31 +178,45 @@
 
     // ── Drawing loop, stopped while the tab is hidden ───────────────────────
     const pointer = { x: -999, y: -999, power: 0, wanted: 0 };
+    let pending = false;
+    function wake() {
+        if (pending || still || !cloud) return;
+        pending = true;
+        requestAnimationFrame(draw);
+    }
     function draw(now) {
+        pending = false;
         pointer.power += (pointer.wanted - pointer.power) * 0.08;
-        points.draw(cloud, { width, height, dpr, progress: progress(now), pointer, time: still ? 0 : now / 1000, back: BACK });
-        if (!still) requestAnimationFrame(draw);
+        points.draw(cloud, { width, height, dpr, progress: progress(now), pointer, time: still ? 0 : now / 1000 });
+        if (progress(now) < 1 || Math.abs(pointer.wanted - pointer.power) > .005) wake();
     }
 
     // ── What the visitor does ───────────────────────────────────────────────
-    let busyUntil = 0, turn = 0;
+    let busyUntil = 0;
     const busy = ms => { busyUntil = performance.now() + ms; };
 
+    another.addEventListener('click', () => {
+        if (!cloud) return;
+        busy(4000);
+        showPicture(featured());
+    });
     input.addEventListener('input', () => {
+        if (!cloud) return;
         busy(8000);
         clearTimeout(typing);
         typing = setTimeout(showText, 110);
     });
     examples.forEach(link => {
-        for (const event of ['pointerenter', 'focus']) link.addEventListener(event, () => { busy(1e9); showPicture(link); });
-        for (const event of ['pointerleave', 'blur']) link.addEventListener(event, () => { busy(5000); showText(); });
+        for (const event of ['pointerenter', 'focus']) link.addEventListener(event, () => { if (cloud) { busy(1e9); showPicture(link); } });
+        for (const event of ['pointerleave', 'blur']) link.addEventListener(event, () => { if (cloud) { busy(5000); showText(); } });
     });
     addEventListener('pointermove', e => {
-        if (e.pointerType !== 'mouse') return;
+        if (still || e.pointerType !== 'mouse') return;
         const host = canvas.getBoundingClientRect();
         Object.assign(pointer, { x: e.clientX - host.left, y: e.clientY - host.top, wanted: 1 });
+        wake();
     });
-    document.documentElement.addEventListener('pointerleave', () => { pointer.wanted = 0; });
+    document.documentElement.addEventListener('pointerleave', () => { pointer.wanted = 0; wake(); });
 
     let resizing;
     new ResizeObserver(() => {
@@ -195,20 +231,20 @@
 
     // Left alone, it shows an example now and then and returns to the name
     function idle() {
-        if (document.hidden || input.value || performance.now() < busyUntil) return;
-        if (subject === NAME) showPicture(examples[turn++ % examples.length]);
+        if (document.hidden || performance.now() < busyUntil) return;
+        if (input.value) return showText();
+        if (subject === NAME) showPicture(featured());
         else showText(1300);
     }
 
-    Promise.race([document.fonts.load('700 100px Sora', NAME), new Promise(r => setTimeout(r, 1500))]).then(() => {
+    Promise.race([document.fonts.load('700 56px "Space Grotesk"', NAME).catch(() => []), new Promise(r => setTimeout(r, 1500))]).then(() => {
         measure();
         const start = new Float32Array(COUNT * FIELDS);
         for (let i = 0; i < COUNT; i++) scatter(start, i);
         cloud = points.cloud(start);
         document.body.classList.add('noise-on');
-        showText(1900);
+        showText(1350);
         if (still) return;
-        requestAnimationFrame(draw);
         setInterval(idle, 5200);
     });
 })();

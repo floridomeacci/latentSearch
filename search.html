@@ -1,32 +1,39 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta name="theme-color" content="#0F0F11">
+    <meta name="theme-color" content="#0B0D11">
     <!-- Not in the stylesheet: the browser looks for this before that has loaded -->
     <style>@media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }</style>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LatentSearch</title>
-    <meta name="description" content="The search engine where everything is AI generated.">
+    <meta name="description" content="What if you searched for a whale above a wheat field? Follow the links into an imaginary web that takes shape as you explore.">
     <!-- Open Graph -->
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://latentsearch.net/">
+    <meta property="og:site_name" content="LatentSearch">
+    <meta property="og:url" content="https://www.latentsearch.net/">
     <meta property="og:title" content="LatentSearch">
-    <meta property="og:description" content="The search engine where everything is AI generated.">
-    <meta property="og:image" content="https://latentsearch.net/og-image.png">
+    <meta property="og:description" content="What if you searched for a whale above a wheat field? Follow the links into an imaginary web that takes shape as you explore.">
+    <meta property="og:image" content="https://www.latentsearch.net/og-image.png?v=whale1">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:alt" content="LatentSearch — a humpback whale dissolves into indigo pixels above a moonlit wheat field.">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="LatentSearch">
-    <meta name="twitter:description" content="The search engine where everything is AI generated.">
-    <meta name="twitter:image" content="https://latentsearch.net/og-image.png">
+    <meta name="twitter:description" content="What if you searched for a whale above a wheat field? Follow the links into an imaginary web that takes shape as you explore.">
+    <meta name="twitter:image" content="https://www.latentsearch.net/og-image.png?v=whale1">
     <!-- Invented results and pages should not end up in real search engines -->
     <meta name="robots" content="noindex">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <meta name="twitter:image:alt" content="LatentSearch — a humpback whale dissolves into indigo pixels above a moonlit wheat field.">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/png" sizes="96x96" href="/assets/brand/favicon-96.png">
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=2">
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/brand/apple-touch-icon.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@500&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/css/style.css">
 </head>
 <body class="results-page">
@@ -37,28 +44,16 @@
                 LatentSearch
             </a>
             <div class="results-search-container">
-                <form action="/search" method="GET" id="results-search-form">
+                <form role="search" action="/search" method="GET" id="results-search-form">
                     <div class="results-search-box">
                         <div class="search-icon">
                             <svg focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20">
                                 <path fill="#9aa0a6" d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
                             </svg>
                         </div>
-                        <input type="text" name="q" class="search-input" id="results-search-input" autocomplete="off" title="Search" aria-label="Search">
+                        <input type="text" name="q" class="search-input" id="results-search-input" autocomplete="off" required maxlength="200" enterkeyhint="search" title="Search" aria-label="Search">
                         <div class="search-right-icons">
                             <button type="button" class="clear-btn" id="clear-btn" title="Clear" style="display:none;">✕</button>
-                            <button type="button" class="camera-btn" title="Search by image">
-                                <svg viewBox="0 0 192 192" width="24" height="24">
-                                    <rect fill="none" height="192" width="192"/>
-                                    <g>
-                                        <circle fill="#ccc" cx="144" cy="144" r="16"/>
-                                        <circle fill="#DC2626" cx="96" cy="96" r="16"/>
-                                        <circle fill="#999" cx="48" cy="48" r="16"/>
-                                        <circle fill="#bbb" cx="48" cy="144" r="16"/>
-                                        <circle fill="#DC2626" cx="144" cy="48" r="16"/>
-                                    </g>
-                                </svg>
-                            </button>
                         </div>
                     </div>
                 </form>
@@ -68,11 +63,11 @@
         <nav class="results-nav">
             <a href="/search" class="nav-item active" id="nav-all">
                 <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                All
+                <span data-i18n="all">All</span>
             </a>
-            <a href="#" class="nav-item" id="nav-images" onclick="switchToImages(event)">
+            <a href="#" class="nav-item" id="nav-images">
                 <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M14 13l4 5H6l4-4 1.79 2.15L14 13zm-6.01-2c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0-6C4.49 5 2 7.49 2 11v8c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5H8z"/></svg>
-                Images
+                <span data-i18n="images">Images</span>
             </a>
 
         </nav>
@@ -80,32 +75,16 @@
 
     <!-- Search Results -->
     <main class="results-main" id="results-main">
-        <div class="results-stats" id="results-stats"></div>
+        <div class="results-stats" id="results-stats" role="status"></div>
+        <section id="image-highlights-container"></section>
         <div id="search-results" class="search-results"></div>
 
-        <!-- Pagination -->
-        <div class="pagination" id="pagination">
-            <div class="pagination-logo">
-                LatentSearch
-            </div>
-            <div class="pagination-links">
-                <span class="page-current">1</span>
-                <a href="#" class="page-link">2</a>
-                <a href="#" class="page-link">3</a>
-                <a href="#" class="page-link">4</a>
-                <a href="#" class="page-link">5</a>
-                <a href="#" class="page-link">6</a>
-                <a href="#" class="page-link">7</a>
-                <a href="#" class="page-link">8</a>
-                <a href="#" class="page-link">9</a>
-                <a href="#" class="page-link">10</a>
-                <a href="#" class="page-link next-link">Next &gt;</a>
-            </div>
-        </div>
+        <nav class="pagination-links" id="pagination" hidden></nav>
     </main>
 
     <!-- Image Results (hidden by default) -->
     <main class="images-main" id="images-main" style="display: none;">
+        <div class="results-stats" id="image-stats" role="status"></div>
         <div class="image-results-grid" id="image-results"></div>
     </main>
 
@@ -113,11 +92,12 @@
     <footer class="results-footer">
         <div class="footer-bottom">
             <div class="footer-left">
-                <span class="footer-made-by">Made by <a href="https://floridomeacci.xyz" target="_blank" rel="noopener" class="footer-credit">floridomeacci.xyz</a></span>
-                <a href="https://buymeacoffee.com/floridomeacci" target="_blank" rel="noopener" class="footer-coffee">☕ Buy me a coffee</a>
+                <a href="https://floridomeacci.xyz" target="_blank" rel="noopener" class="footer-credit">Florido Meacci · 2026</a>
+                <a href="/about#how-it-works" data-i18n="how">How it works</a>
             </div>
             <div class="footer-right">
-                <span class="footer-disclaimer">LatentSearch is an independent AI search experiment, not affiliated with anyone. Everything you see is AI generated. <a href="/privacy">Privacy</a></span>
+                <span data-i18n="disclaimer">An imaginary web generated by AI.</span>
+                <a href="/privacy" data-i18n="privacy">Privacy</a>
             </div>
         </div>
     </footer>

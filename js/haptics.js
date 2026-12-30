@@ -28,9 +28,4 @@ document.addEventListener('DOMContentLoaded', () => {
     if (clearBtn) {
         clearBtn.addEventListener('click', () => haptics.trigger('nudge'), { capture: true });
     }
-
-    // Autocomplete suggestion → nudge
-    document.addEventListener('click', (e) => {
-        if (e.target.closest('.suggestion-item')) haptics.trigger('nudge');
-    }, { capture: true });
 });

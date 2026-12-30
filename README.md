@@ -8,7 +8,7 @@
 
 The browser sends a query to the Python API, which keeps provider credentials on the server and moderates the query. Results are streamed to the browser as they are written, while images are generated in parallel. Queries pass word rules and an AI check, finished images are checked before they are shown, and repeat offenders are locked out for a day. Everything generated is saved, so repeat searches are instant and cost nothing.
 
-Generated sites open at their own address, such as `latentsearch.net/tin-toys.com/history`, which can be shared and refreshed. Only addresses that appeared in a search result, or in the menu of such a site, exist. Menu pages are written when someone first opens them; brand, menu and design are the same on every page of a site. `vercel.json` sends them to the search page; `_SITE_PATH` in `server.py` does the same locally, so change both together.
+Generated sites open at their own address, such as `latentsearch.net/tin-toys.com/history`, which can be shared and refreshed. Only addresses that appeared in a search result, or in the menu of such a site, exist. Menu pages are written when someone first opens them; brand, menu and design are the same on every page of a site. Keep the address patterns in `cloudflare/worker.mjs`, `_SITE_PATH` in `server.py` and the Vercel fallback in `vercel.json` aligned.
 
 The interface follows how images are generated: things appear out of noise. `js/points.js` draws thousands of floating points with WebGL. They form the name and typed words on the homepage (`js/home.js`), and pictures, results and whole websites while those load (`js/denoise.js`). A website's design follows from its address, so its real headline and layout can form before its text is written. All of it respects the reduced-motion setting.
 
@@ -20,7 +20,7 @@ The interface follows how images are generated: things appear out of noise. `js/
 | API | Python 3 standard library and SQLite |
 | Text, page previews, moderation | DeepSeek Flash |
 | Image generation | FLUX.2 klein 4B through Replicate |
-| Hosting | Static site on Vercel, API on a Hetzner server |
+| Hosting | Cloudflare Workers and Vercel frontend deployments, API on a Hetzner server |
 | Touch feedback | web-haptics |
 
 [![Tech stack: Python, JavaScript, HTML, and CSS](https://skillicons.dev/icons?i=py,js,html,css)](https://skillicons.dev)
@@ -76,7 +76,13 @@ js/sitewheel.js  Designs each generated website from its address
 css/           Site styles
 ```
 
-Vercel serves the static files only (see `.vercelignore`). `server.py` runs separately behind nginx, which must set `X-Real-IP` and turn off response buffering.
+## Cloudflare deployment
+
+Run `node cloudflare/build.mjs` to stage public files in `.cloudflare-public/`. Run `npx wrangler@4 deploy` to build and publish the frontend. The Worker serves the search shell at generated addresses and redirects the apex to `www.latentsearch.net`.
+
+For the initial cutover, verify the Worker on its workers.dev URL first. If Cloudflare reports error 100117, the conflicting DNS records for the apex and www must be replaced with Worker custom domains. Preserve all API, mail and verification records. Apply the domains to the already deployed Worker with `npx wrangler@4 triggers deploy` and verify both hostnames over HTTPS. Keep the Vercel deployment available until DNS propagation finishes.
+
+`server.py` runs separately behind nginx, which must set `X-Real-IP` and turn off response buffering.
 
 ## Support
 

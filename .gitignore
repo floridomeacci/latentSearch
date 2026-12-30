@@ -27,3 +27,7 @@ node_modules/
 .agents/
 skills-lock.json
 .vercel
+
+# Cloudflare build output and local state
+.cloudflare-public/
+.wrangler/

@@ -1308,8 +1308,11 @@ _SECURITY_HEADERS = [
 _STATIC_PAGES = {
     "/": "index.html", "/index.html": "index.html", "/search": "search.html",
     "/search.html": "search.html", "/images": "images.html", "/images.html": "images.html",
+    "/about": "about.html", "/about.html": "about.html",
+    "/googlee214b0468903b59d.html": "googlee214b0468903b59d.html",
+    "/robots.txt": "robots.txt", "/sitemap.xml": "sitemap.xml",
     "/privacy": "privacy.html", "/privacy.html": "privacy.html",
-    "/favicon.svg": "favicon.svg", "/og-image.png": "og-image.png",
+    "/favicon.ico": "favicon.ico", "/favicon.svg": "favicon.svg", "/og-image.png": "og-image.png",
 }
 _STATIC_DIRS = ("/css/", "/js/", "/assets/")
 # A generated site's address, e.g. /tin-toys.com/history. Keep in step with vercel.json.
