@@ -8,6 +8,7 @@ window.denoise ??= () => {};
 window.form ??= () => {};
 window.diffusePage ??= () => ({ finish() {}, stop() {} });
 window.Track ??= { send() {}, show() {} };
+window.askApi ??= (...request) => fetch(...request);
 
 let currentPage = 1;
 let currentQuery = '';
@@ -36,7 +37,7 @@ function triggerLucky() {
  * dropped connection does not silently start a second generation.
  */
 async function streamEvents(path, params, onEvent) {
-    const resp = await fetch(`${window.API_BASE || ''}${path}?${new URLSearchParams(params)}`);
+    const resp = await window.askApi(`${window.API_BASE || ''}${path}?${new URLSearchParams(params)}`);
     if (!resp.ok) {
         const data = await resp.json().catch(() => ({}));
         throw new Error(data.error || `Request failed (${resp.status})`);
@@ -667,7 +668,7 @@ function siteFromPath() {
         frame.replaceChildren();
         startProgress(url, title, snippet, site);
         const ctrl = loading = new AbortController();
-        fetch(`${window.API_BASE || ''}/api/page/content?${new URLSearchParams({ url })}`, { signal: ctrl.signal })
+        window.askApi(`${window.API_BASE || ''}/api/page/content?${new URLSearchParams({ url })}`, { signal: ctrl.signal })
             .then(r => r.json())
             .then(result => {
                 if (result.error) throw new Error(result.error);

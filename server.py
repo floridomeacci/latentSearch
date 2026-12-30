@@ -89,6 +89,9 @@ VISITOR_LIMITS = {
 ALLOWED_ORIGINS = re.compile(
     r"https://(www\.)?latentsearch\.net|https://latentsearch(-[a-z0-9-]+)?\.(vercel\.app|[a-z0-9-]+\.workers\.dev)")
 
+# Cloudflare Turnstile. Empty: nobody is checked.
+TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET", "")
+
 # Where to write when a paid service stops working. Empty: no emails.
 ALERT_EMAIL = os.environ.get("ALERT_EMAIL", "")
 ALERT_FROM = os.environ.get("ALERT_FROM", "LatentSearch <alerts@latentsearch.net>")
@@ -268,6 +271,42 @@ def _share_used_up(kind: str, ip: str) -> str:
 
 
 _event_limiter = RateLimiter(120)
+
+# People who passed the Turnstile check: address -> until when. Only in memory, like the limits.
+_humans: dict[str, float] = {}
+HUMAN_SECONDS = 12 * 3600
+
+
+def _is_human(ip: str) -> bool:
+    return not TURNSTILE_SECRET or _humans.get(ip, 0) > time.monotonic()
+
+
+def _remember_human(ip: str, seconds: int = HUMAN_SECONDS) -> None:
+    now = time.monotonic()
+    if len(_humans) > 10_000:
+        for old in [k for k, until in list(_humans.items()) if until < now]:
+            _humans.pop(old, None)
+    _humans[ip] = now + seconds
+
+
+def check_human(token: str) -> bool | None:
+    """Ask Cloudflare whether a token is real. None when that can't be asked."""
+    if not token or len(token) > 2048:
+        return False
+    try:
+        with urlopen(Request("https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                             json.dumps({"secret": TURNSTILE_SECRET, "response": token}).encode(),
+                             {"Content-Type": "application/json", "User-Agent": "latentsearch"}), timeout=10) as reply:
+            answer = json.load(reply)
+    except (OSError, ValueError) as exc:
+        print(f"[human check] Cloudflare can't be reached: {exc!r}")
+        return None
+    problems = answer.get("error-codes") or []
+    if any(p in ("missing-input-secret", "invalid-input-secret", "internal-error") for p in problems):
+        print(f"[human check] not working: {problems}")
+        return None
+    return bool(answer.get("success"))
+
 _salt: dict = {}
 _salt_lock = threading.Lock()
 
@@ -1059,9 +1098,9 @@ def _store_image(data: bytes) -> str:
     return name
 
 
-def saved_images(query: str) -> list:
+def saved_images(query: str, first: int = 0, count: int = HIGHLIGHT_COUNT) -> list:
     """The pictures already made for a search. Never generates anything."""
-    images = [_cache_get(_cache_key("image-v2", query.strip().lower(), i)) for i in range(HIGHLIGHT_COUNT)]
+    images = [_cache_get(_cache_key("image-v2", query.strip().lower(), i)) for i in range(first, first + count)]
     return [i for i in images
             if i and i.get("url") and os.path.exists(os.path.join(MEDIA_DIR, os.path.basename(i["url"])))]
 
@@ -1296,7 +1335,8 @@ _SECURITY_HEADERS = [
     (
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://challenges.cloudflare.com; "
+        "frame-src 'self' https://challenges.cloudflare.com; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src https://fonts.gstatic.com; "
         "img-src 'self' https: data:; "
@@ -1557,6 +1597,33 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "This search isn't allowed."}, 400)
         return False
 
+    def _human(self) -> bool:
+        """Only people may have new things made. Otherwise the browser is told to do the check (js/human.js)."""
+        if _is_human(self._client_ip()):
+            return True
+        self._send_json({"error": "Please reload the page, so we can check that you're human."}, 401)
+        return False
+
+    def _search_saved(self, query: str, page: int) -> bool:
+        return bool(_cache_get(_cache_key("search", query.strip().lower(), page))) and len(saved_images(query)) == HIGHLIGHT_COUNT
+
+    def _human_check(self):
+        ip, body = self._client_ip(), self._body()
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        if given:  # for our own tests, which Cloudflare rightly takes for robots
+            if self._is_admin():
+                _remember_human(ip)
+                self._send_json({"ok": True})
+            return
+        verdict = not TURNSTILE_SECRET or check_human(str(body.get("token") or ""))
+        if verdict is False:
+            self._log("robot", None)
+            self._send_json({"error": "The check didn't pass."}, 403)
+            return
+        # A problem at Cloudflare must not close the site: the other limits still apply
+        _remember_human(ip, HUMAN_SECONDS if verdict else 600)
+        self._send_json({"ok": True})
+
     def _query(self, params: dict) -> tuple:
         query = str(params.get("query") or "").strip()
         if not query:
@@ -1620,7 +1687,8 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         })
 
     def do_POST(self):
-        self._dispatch({"/api/search": self._search, "/api/images": self._images, "/api/event": self._event})
+        self._dispatch({"/api/search": self._search, "/api/images": self._images, "/api/event": self._event,
+                        "/api/human": self._human_check})
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -1629,7 +1697,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
     # ---- endpoints ----
     def _search_stream(self):
         query, page = self._query(self._params())
-        if not self._allowed(query):
+        if not self._search_saved(query, page) and not self._human() or not self._allowed(query):
             return
         started, cached = time.monotonic(), bool(_cache_get(_cache_key("search", query.strip().lower(), page)))
         self._start_stream()
@@ -1654,7 +1722,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
     def _search(self):
         """Non-streaming version, for pages loaded before streaming existed."""
         query, page = self._query(self._body())
-        if not self._allowed(query):
+        if not self._search_saved(query, page) and not self._human() or not self._allowed(query):
             return
         results, images = [], []
         for kind, value in search_events(query, page, self._client_ip()):
@@ -1678,7 +1746,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         params = self._params()
         query, page = self._query(params)
         count = _int(params.get("count"), MAX_IMAGES_PER_REQUEST, 1, MAX_IMAGES_PER_REQUEST)
-        if not self._allowed(query):
+        if len(saved_images(query, (page - 1) * count, count)) < count and not self._human() or not self._allowed(query):
             return
         self._start_stream()
         ip, made, started, shown = self._client_ip(), 0, time.monotonic(), []
@@ -1699,7 +1767,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         body = self._body()
         query, page = self._query(body)
         count = _int(body.get("count"), MAX_IMAGES_PER_REQUEST, 1, MAX_IMAGES_PER_REQUEST)
-        if not self._allowed(query):
+        if len(saved_images(query, (page - 1) * count, count)) < count and not self._human() or not self._allowed(query):
             return
         self._log("images", query, page=page, result_count=count)
         images = sorted(image_events(query, page, count, self._client_ip()), key=lambda i: i["index"])
@@ -1717,6 +1785,8 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         about = f"{url}\n{title}\n{snippet}"
         key = _cache_key("page", url, title, snippet)
         content = _cache_get(key)
+        if not content and not self._human():
+            return
         writing, started = None, time.monotonic()
         if not content and not breaks_minor_rule(about) and not _lockout.is_locked(self._client_ip()):
             if not _shares["page"].is_allowed(self._client_ip()):

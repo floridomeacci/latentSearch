@@ -50,6 +50,7 @@ Run the tests with `python3 -m unittest discover tests` and `node --test tests/*
 | `CEREBRAS_MODEL` | Model used with that key | `gpt-oss-120b` |
 | `DEEPSEEK_MODEL` | Text model | `deepseek-flash` |
 | `ADMIN_TOKEN` | Password of the stats page (`/stats` on the API host) and the records behind it | Disabled when empty |
+| `TURNSTILE_SECRET` | Cloudflare Turnstile: only people may have new things made (`js/human.js`). The matching site key is in `js/config.js` | Nobody is checked when empty |
 | `PORT` | HTTP port | `8180` |
 | `HOST` | Address to listen on | `127.0.0.1` |
 | `PURGE_RAW_IPS` | `off` keeps IPs stored by older versions | `on` |

@@ -346,6 +346,39 @@ class ServerTest(unittest.TestCase):
         listed = lambda more: json.loads(self.req("GET", "/api/admin/queries?token=t&endpoint=search" + more)[1])["count"]
         self.assertEqual((listed("&bots=no"), listed(""), listed("&bots=no&find=cat"), listed("&find=zebra")), (1, 2, 1, 0))
 
+    def test_only_people_can_have_things_made(self):
+        s._humans.clear()
+        me = {"X-Real-IP": "6.6.6.1"}
+        ask = lambda path="/api/search/stream?query=cat", **h: self.req("GET", path, headers={**me, **h})[0]
+        with mock.patch.object(s, "TURNSTILE_SECRET", "x"), mock.patch.object(s, "check_human") as checker:
+            self.assertEqual(ask(), 401)
+            self.assertEqual(ask("/api/images/stream?query=cat"), 401)
+            self.assertEqual(self.req("POST", "/api/search", {"query": "cat"}, me)[0], 401)
+            self.assertEqual(self.req("POST", "/api/images", {"query": "cat"}, me)[0], 401)
+            checker.return_value = False
+            self.assertEqual(self.req("POST", "/api/human", {"token": "bad"}, me)[0], 403)
+            self.assertEqual(ask(), 401)
+            checker.return_value = True
+            self.assertEqual(self.req("POST", "/api/human", {"token": "good"}, me)[0], 200)
+            self.assertEqual(ask(), 200)
+            # What exists already is free for everyone, and someone else's pass is not yours
+            other = {"X-Real-IP": "6.6.6.2"}
+            self.assertEqual(ask(**other), 200)
+            self.assertEqual(ask("/api/search/stream?query=dog", **other), 401)
+            checker.return_value = None  # Cloudflare down
+            self.assertEqual(self.req("POST", "/api/human", {"token": "?"}, other)[0], 200)
+            self.assertEqual(ask("/api/search/stream?query=dog", **other), 200)
+            third = {"X-Real-IP": "6.6.6.3"}
+            self.assertEqual(self.req("POST", "/api/human", {}, {**third, "Authorization": "Bearer wrong"})[0], 403)
+            self.assertEqual(self.req("POST", "/api/human", {}, {**third, "Authorization": "Bearer t"})[0], 200)
+            self.assertEqual(ask("/api/search/stream?query=fish", **third), 200)
+        s._humans.clear()
+
+    def test_new_pages_need_a_person(self):
+        first = [e["data"] for e in map(json.loads, (l[6:] for l in self.req("GET", "/api/search/stream?query=Cat")[1].decode().split("\n\n") if l)) if e["type"] == "result"][0]
+        with mock.patch.object(s, "TURNSTILE_SECRET", "x"):
+            self.assertEqual(self.req("GET", "/api/page/content?url=" + urllib.parse.quote(f"https://{first['domain']}{first['path']}"))[0], 401)
+
     def test_image_searches_count_once(self):
         s._db(lambda c: c.executemany("INSERT INTO queries (ts, ip, endpoint, query, page) VALUES (?,'v_a',?,?,1)", [
             (s._now(), "search", "cat"), (s._now(), "images", "Cat"), (s._now(), "images", "dog"), (s._now(), "images", "dog")]))
