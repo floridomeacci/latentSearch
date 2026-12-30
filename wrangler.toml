@@ -2,9 +2,10 @@ name = "latentsearch"
 main = "cloudflare/worker.mjs"
 compatibility_date = "2026-06-01"
 workers_dev = true
+# These work while the DNS records of both names are proxied (orange cloud) in Cloudflare.
 routes = [
-    { pattern = "www.latentsearch.net", custom_domain = true },
-    { pattern = "latentsearch.net", custom_domain = true },
+    { pattern = "www.latentsearch.net/*", zone_name = "latentsearch.net" },
+    { pattern = "latentsearch.net/*", zone_name = "latentsearch.net" },
 ]
 
 [build]

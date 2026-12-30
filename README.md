@@ -80,7 +80,7 @@ css/           Site styles
 
 Run `node cloudflare/build.mjs` to stage public files in `.cloudflare-public/`. Run `npx wrangler@4 deploy` to build and publish the frontend. The Worker serves the search shell at generated addresses and redirects the apex to `www.latentsearch.net`.
 
-For the initial cutover, verify the Worker on its workers.dev URL first. If Cloudflare reports error 100117, the conflicting DNS records for the apex and www must be replaced with Worker custom domains. Preserve all API, mail and verification records. Apply the domains to the already deployed Worker with `npx wrangler@4 triggers deploy` and verify both hostnames over HTTPS. Keep the Vercel deployment available until DNS propagation finishes.
+Both hostnames reach the Worker through routes, which only work while the `www` and apex DNS records are proxied (orange cloud) in Cloudflare. Setting them back to DNS only sends visitors to the Vercel copy again. Keep the `api` record DNS only: the API needs the visitor's own address. A push to GitHub updates Vercel only; Cloudflare needs the deploy command above.
 
 `server.py` runs separately behind nginx, which must set `X-Real-IP` and turn off response buffering.
 
@@ -98,4 +98,4 @@ The API runs on the Hetzner server as the `latentsearch` systemd service, under 
 
 One visitor may have 30 searches, 40 pages, 90 pictures and 120 safety checks made per hour, and everyone together 500, 200, 400 and 3,000 per day. Saved things don't count. Change this with `VISITOR_…_LIMIT` and `DAILY_…_LIMIT` in the settings. nginx adds a ceiling of 10 requests per second per address.
 
-The API needs the visitor's own address. If `api.latentsearch.net` ever goes behind Cloudflare's proxy, set nginx's `real_ip_header` for that host first, or all visitors will share a few limits. The browser security headers are in `vercel.json`; the Cloudflare Worker does not send them yet.
+The API needs the visitor's own address. If `api.latentsearch.net` ever goes behind Cloudflare's proxy, set nginx's `real_ip_header` for that host first, or all visitors will share a few limits. The browser security headers are in `cloudflare/worker.mjs` and `vercel.json`; a test keeps them equal.
