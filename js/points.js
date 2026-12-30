@@ -78,10 +78,9 @@
         const upload = (buffer, data) => { gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); };
 
         return {
-            /** `start` holds FIELDS numbers for every point. */
-            cloud(start) {
+            /** `start` holds FIELDS numbers for every point. `seeds`: two per point, the first decides who moves first. */
+            cloud(start, seeds = Float32Array.from({ length: start.length / FIELDS * 2 }, Math.random)) {
                 const count = start.length / FIELDS;
-                const seeds = Float32Array.from({ length: count * 2 }, Math.random);
                 const buffers = { seed: gl.createBuffer(), from: gl.createBuffer(), to: gl.createBuffer() };
                 upload(buffers.seed, seeds);
                 const cloud = {

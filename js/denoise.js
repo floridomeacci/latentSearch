@@ -2,6 +2,7 @@
    LatentSearch — things appear out of noise
    denoise(root)      pictures and loading results: floating points that become the image
    form(element)      a search result: the points write its text, first a stand-in, then the real one
+   appear(element)    a block of text or a picture sharpens from top to bottom, in its own place
    diffusePage(...)   a whole website: the points fly together into its layout, then into the page
    The points themselves are in js/points.js.
    ========================================== */
@@ -54,7 +55,7 @@
         canvas.height = Math.round(height * dpr);
         if (sheet.width < canvas.width) sheet.width = canvas.width;
         if (sheet.height < canvas.height) sheet.height = canvas.height;
-        const tile = { width, height, dpr, cloud: points.cloud(start), swirl: 24, solid: 1, float: 26, landing: 0, leaving: 0, duration: 1100, drafted: 0, ...options };
+        const tile = { width, height, dpr, cloud: points.cloud(start, options.seeds), swirl: 24, solid: 1, float: 26, landing: 0, leaving: 0, duration: 1100, drafted: 0, ...options };
         tiles.set(canvas, tile);
         if (!looping) { looping = true; requestAnimationFrame(loop); }
         return tile;
@@ -69,7 +70,7 @@
     function drawTile(canvas, tile, now) {
         const progress = tile.landing ? Math.min(Math.max(now - tile.landing, 0) / tile.duration, 1) : tile.drafted ? drafting(tile, now) : 0;
         if (tile.landing && progress === 1 && !tile.leaving) tile.leaving = now;
-        const vanish = tile.leaving ? Math.min((now - tile.leaving) / 550, 1) : 0;
+        const vanish = tile.leaving ? Math.min((now - tile.leaving) / (tile.leave || 550), 1) : 0;
         if (vanish === 1) return removeTile(canvas);
         const { bottom, top } = canvas.getBoundingClientRect();
         if (bottom < 0 || top > innerHeight) return;
@@ -90,7 +91,7 @@
     const drafting = (tile, now) => still ? 1 : 0.86 * (1 - Math.exp(-Math.max(now - tile.drafted, 0) / 1000));
 
     /** The cells covered by the text and icon of `host`, top to bottom, for a fixed number of points. */
-    function written(host) {
+    function written(host, most = RESULT_POINTS) {
         const width = host.clientWidth, height = host.clientHeight, step = 2, box = host.getBoundingClientRect();
         const sheet = newCanvas(), ctx = sheet.getContext('2d');
         sheet.width = width * 2;
@@ -110,6 +111,7 @@
             const style = getComputedStyle(node.parentElement);
             ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
             ctx.fillStyle = style.color;
+            ctx.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
             for (const word of node.data.matchAll(WORDS)) {
                 range.setStart(node, word.index);
                 range.setEnd(node, word.index + word[0].length);
@@ -122,9 +124,10 @@
             if (Math.hypot(all[i + 3] - BACK[0], all[i + 4] - BACK[1], all[i + 5] - BACK[2]) > 0.16) inked.push(i);
         }
         if (!inked.length) return null;
-        const out = new Float32Array(RESULT_POINTS * FIELDS);
-        for (let i = 0; i < RESULT_POINTS; i++) {
-            const from = inked[Math.floor(i * inked.length / RESULT_POINTS)];
+        const count = most === RESULT_POINTS ? most : Math.min(most, inked.length);
+        const out = new Float32Array(count * FIELDS);
+        for (let i = 0; i < count; i++) {
+            const from = inked[Math.floor(i * inked.length / count)];
             out.set(all.subarray(from, from + FIELDS), i * FIELDS);
         }
         return out;
@@ -164,6 +167,39 @@
         // The text itself fades in by CSS, so it shows up even if drawing is paused
         host.style.setProperty('--formed', `${delay + 560}ms`);
         host.classList.add('forming');
+    };
+
+    /**
+     * Let a block of text or a picture appear where it stands, from top to bottom. Nothing shows before its turn.
+     * @returns {boolean} false when the effect isn't possible
+     */
+    window.appear = function (host, { delay = 0, duration = 900 } = {}) {
+        points ??= create(sheet);
+        const width = host.clientWidth, height = host.clientHeight, image = host.querySelector(':scope > img');
+        if (!points || still || !width || !height) return false;
+        let to;
+        try {
+            to = image ? cells(image, image.naturalWidth, image.naturalHeight, Math.ceil(width / 3), Math.ceil(height / 3), 3) : written(host, 18000);
+        } catch (_err) { /* it simply appears */ }
+        if (!to) return false;
+        const count = to.length / FIELDS, from = to.slice(), seeds = new Float32Array(count * 2);
+        for (let i = 0; i < count; i++) {
+            const at = i * FIELDS, x = to[at], y = to[at + 1];
+            from[at] = x + (Math.random() - 0.5) * 26;
+            from[at + 1] = y + (Math.random() - 0.35) * 26;
+            from[at + 2] = 0; // no size yet, so invisible
+            from[at + 6] = 1; // faint at first
+            seeds[i * 2] = 0.8 * y / height + 0.08 * x / width + 0.12 * Math.random();
+            seeds[i * 2 + 1] = Math.random();
+        }
+        const canvas = newCanvas('points');
+        const tile = addTile(canvas, host, from, { seeds, swirl: 0, float: 0, stagger: 0.6, solid: 1, duration, leave: 260 });
+        tile.cloud.aim(from, to);
+        tile.landing = performance.now() + delay;
+        host.append(canvas);
+        host.style.setProperty('--formed', `${delay + duration - 300}ms`);
+        host.classList.add('forming');
+        return true;
     };
 
     /** Start the effect on every .noise-tile inside root that doesn't have it yet. */
