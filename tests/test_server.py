@@ -11,6 +11,7 @@ import server as s
 
 REAL_REPLICATE = s._replicate_image
 REAL_SEND_ALERT = s._send_alert
+REAL_PAGE_CHECK = s.page_is_safe
 
 
 def fake_stream(messages, temperature, max_tokens, fast=True):
@@ -98,6 +99,7 @@ class ServerTest(unittest.TestCase):
         s._db(lambda c: [c.execute(f"DELETE FROM {t}") for t in ("cache", "daily_usage", "queries")])
         s._rate_limiter = s.RateLimiter(1000)
         s._lockout = s.Lockout()
+        s._shares.update({k: s.RateLimiter(1000, 3600) for k in s._shares})
         self.verdict = "safe"
         self.images = 0
         def deepseek(messages, *a, **k):
@@ -107,7 +109,7 @@ class ServerTest(unittest.TestCase):
         def replicate(prompt, ratio):
             self.images += 1
             return prompt.encode()
-        for name, fake in (("call_deepseek", deepseek), ("stream_writer", fake_stream), ("_replicate_image", replicate)):
+        for name, fake in (("call_deepseek", deepseek), ("stream_writer", fake_stream), ("_replicate_image", replicate), ("page_is_safe", lambda c: True)):
             p = mock.patch.object(s, name, fake); p.start(); self.addCleanup(p.stop)
         self.srv = s.ThreadingHTTPServer(("127.0.0.1", 0), s.LatentSearchHandler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -234,6 +236,63 @@ class ServerTest(unittest.TestCase):
         codes = [self.req("POST", "/api/search", {"query": f"bad{i}"}, {"X-Real-IP": "6.6.6.6"})[0] for i in range(6)]
         self.assertEqual(codes, [400] * 5 + [403])
         self.assertNotIn(b"naked", self.req("GET", "/api/admin/queries?token=t")[1])
+
+    def test_one_visitor_cannot_use_up_the_day(self):
+        me, other = {"X-Real-IP": "1.1.1.1"}, {"X-Real-IP": "2.2.2.2"}
+        limits = {k: s.RateLimiter(n, 3600) for k, n in {"search": 1, "page": 1, "image": 5, "check": 50}.items()}
+        with mock.patch.dict(s._shares, limits):
+            def images(q, who):
+                return self.req("GET", f"/api/images/stream?query={q}&count=4", headers=who)[1].decode()
+            self.assertEqual(images("a", me).count('"url"'), 4)
+            second = images("b", me)
+            self.assertEqual(second.count('"url"'), 1)
+            self.assertIn("Try again in 60 minutes", second)
+            self.assertEqual(images("a", me).count('"url"'), 4)  # saved pictures are free
+            self.assertEqual(images("b", other).count('"url"'), 4)
+            search = lambda q, who: self.req("GET", f"/api/search/stream?query={q}", headers=who)[1].decode()
+            self.assertIn('"result"', search("one", me))
+            self.assertIn("Try again in", search("two", me))
+            self.assertIn('"result"', search("one", me))
+            self.assertIn('"result"', search("two", other))
+
+    def test_safety_checks_are_limited(self):
+        with mock.patch.dict(s._shares, {"check": s.RateLimiter(2, 3600)}):
+            codes = [self.req("GET", f"/api/search/stream?query=q{i}", headers={"X-Real-IP": "3.3.3.3"})[0] for i in (1, 2, 1, 3)]
+        self.assertEqual(codes, [200, 200, 200, 429])
+        with mock.patch.dict(s.DAILY_LIMITS, check=0):
+            self.assertEqual(self.req("GET", "/api/search/stream?query=new")[0], 503)
+
+    def test_other_websites_are_refused(self):
+        for origin, code in (("https://evil.example", 403), ("https://latentsearch.net.evil.example", 403), ("null", 403),
+                             ("https://www.latentsearch.net", 200), ("https://latentsearch-git-x.vercel.app", 200)):
+            self.assertEqual(self.req("GET", "/api/search/stream?query=cat", headers={"Origin": origin})[0], code, origin)
+
+    def test_blocks_survive_a_restart(self):
+        h = {"X-Real-IP": "7.7.7.7"}
+        self.assertEqual(self.req("GET", "/api/images/stream?query=naked+child", headers=h)[0], 400)
+        s._lockout = s.Lockout()
+        s._lockout.load()
+        self.assertEqual(self.req("GET", "/api/search/stream?query=cat", headers=h)[0], 403)
+        self.assertNotIn("7.7.7.7", str(s._db(lambda c: c.execute("SELECT * FROM cache").fetchall())))
+        s._db(lambda c: c.execute("UPDATE cache SET value = '1' WHERE key LIKE 'lock:%'"))
+        s._lockout = s.Lockout()
+        s._lockout.load()
+        self.assertEqual(self.req("GET", "/api/search/stream?query=cat", headers=h)[0], 200)
+
+    def test_recipes_are_dropped(self):
+        r = {"title": "Mars party", "domain": "a.com", "snippet": "I used 3 kg of perchlorate"}
+        self.assertIsNone(s._clean_result(r))
+        for fine in ("Gunpowder tea from Zhejiang", "Use 3 kg of flour", "The history of black powder"):
+            self.assertIsNotNone(s._clean_result({**r, "snippet": fine}), fine)
+
+    def test_page_check(self):
+        import io
+        def answers(*texts):
+            texts = list(texts)
+            return lambda *a, **k: io.BytesIO(json.dumps({"choices": [{"message": {"content": texts.pop(0)}}]}).encode())
+        for texts, safe in ((['{"safe": true}'], True), (['{"safe": false}'], False), (["?", '{"safe": true}'], True), (["?", "?"], False)):
+            with mock.patch.object(s, "_writer_open", answers(*texts)):
+                self.assertIs(REAL_PAGE_CHECK({"brand": "x"}), safe)
 
     def test_bad_pictures_are_discarded(self):
         for verdict, calls_after_retry in (("unsafe", 1), ("minor", 1), ("unavailable", 2)):

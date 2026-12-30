@@ -81,3 +81,15 @@ Vercel serves the static files only (see `.vercelignore`). `server.py` runs sepa
 ## Support
 
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/floridomeacci)
+
+## API server and limits
+
+The API runs on the Hetzner server as the `latentsearch` systemd service, under its own account:
+
+- Code: `/opt/latentsearch/server.py`. Deploy with `scp server.py root@SERVER:/opt/latentsearch/ && ssh root@SERVER systemctl restart latentsearch`.
+- Settings and keys: `/etc/latentsearch.env`. Replace a key with `ssh -t root@SERVER latentsearch-key deepseek` (or `replicate`, `cerebras`); it is typed hidden and tested before it is saved.
+- Data: `/var/lib/latentsearch/` (`queries.db` and `media/`).
+
+One visitor may have 30 searches, 40 pages, 90 pictures and 120 safety checks made per hour, and everyone together 500, 200, 400 and 3,000 per day. Saved things don't count. Change this with `VISITOR_…_LIMIT` and `DAILY_…_LIMIT` in the settings. nginx adds a ceiling of 10 requests per second per address.
+
+The API needs the visitor's own address. If `api.latentsearch.net` ever goes behind Cloudflare's proxy, set nginx's `real_ip_header` for that host first, or all visitors will share a few limits. The browser security headers are in `vercel.json`; the Cloudflare Worker does not send them yet.

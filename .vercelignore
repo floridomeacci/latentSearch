@@ -6,3 +6,10 @@ media/
 *.db
 *.log
 .env*
+cloudflare/
+.cloudflare-public/
+wrangler.toml
+package.json
+package-lock.json
+skills-lock.json
+*.md
