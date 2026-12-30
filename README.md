@@ -49,7 +49,7 @@ Run the tests with `python3 -m unittest discover tests` and `node --test tests/*
 | `CEREBRAS_API_KEY` | Optional: writes results and pages much faster, with DeepSeek as backup | None |
 | `CEREBRAS_MODEL` | Model used with that key | `gpt-oss-120b` |
 | `DEEPSEEK_MODEL` | Text model | `deepseek-flash` |
-| `ADMIN_TOKEN` | Protects the query-history endpoints | Disabled when empty |
+| `ADMIN_TOKEN` | Password of the stats page (`/stats` on the API host) and the records behind it | Disabled when empty |
 | `PORT` | HTTP port | `8180` |
 | `HOST` | Address to listen on | `127.0.0.1` |
 | `PURGE_RAW_IPS` | `off` keeps IPs stored by older versions | `on` |

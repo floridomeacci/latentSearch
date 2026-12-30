@@ -294,6 +294,81 @@ class ServerTest(unittest.TestCase):
             with mock.patch.object(s, "_writer_open", answers(*texts)):
                 self.assertIs(REAL_PAGE_CHECK({"brand": "x"}), safe)
 
+    def rows(self, kind):
+        found = json.loads(self.req("GET", "/api/admin/queries", headers={"Authorization": "Bearer t"})[1])["queries"]
+        return [r for r in found if r["endpoint"] == kind]
+
+    def test_everything_is_recorded(self):
+        me = {"X-Real-IP": "4.4.4.4", "User-Agent": "Mozilla/5.0", "Origin": "https://www.latentsearch.net"}
+        first = [e["data"] for e in map(json.loads, (l[6:] for l in self.req("GET", "/api/search/stream?query=Cat", headers=me)[1].decode().split("\n\n") if l)) if e["type"] == "result"][0]
+        self.req("GET", "/api/search/stream?query=cat", headers=me)
+        url = f"https://{first['domain']}{first['path']}"
+        page = {"brand": "B", "tagline": "", "nav": ["Home"], "hero": {}, "sections": [], "footer": ""}
+        with mock.patch.object(s, "generate_page_content", return_value={"content": page}):
+            for _ in range(2):
+                self.assertEqual(self.req("GET", "/api/page/content?url=" + urllib.parse.quote(url), headers=me)[0], 200)
+        event = lambda **body: self.req("POST", "/api/event", body, me)[0]
+        self.assertEqual(event(type="click", url=url, search="cat", position=1), 204)
+        self.assertEqual(event(type="time", what="site", url=url, ms=4000), 204)
+        self.assertEqual(event(type="time", what="results", search="cat", ms=2500), 204)
+        self.assertEqual(event(type="reopen", what="results", search="cat"), 204)
+        self.assertEqual(event(type="visit", what="home", **{"from": "https://www.linkedin.com/feed/?x=secret"}, phone=True), 204)
+        searches = self.rows("search")
+        self.assertEqual([r["cached"] for r in searches], [1, 0])
+        self.assertEqual(len(searches[0]["details"]["results"]), 10)
+        self.assertIsNotNone(searches[1]["ms"])
+        self.assertEqual([r["cached"] for r in self.rows("page_content")], [1, 0])
+        self.assertEqual(self.rows("page_content")[0]["details"]["content"]["brand"], "B")
+        self.assertEqual(len(self.rows("image")), 3)
+        self.assertEqual(self.rows("visit")[0]["details"]["from"], "linkedin.com")
+        got = json.loads(self.req("GET", "/api/admin/stats?days=1", headers={"Authorization": "Bearer t"})[1])
+        self.assertEqual(got["totals"], {"visitors": 1, "searches": 3, "clicks": 1, "pages": 2, "pictures": 3, "seconds": 6})
+        self.assertEqual({k: got["searches"][0][k] for k in ("times", "clicks", "seconds")}, {"times": 3, "clicks": 1, "seconds": 2.5})
+        self.assertEqual({k: got["pages"][0][k] for k in ("opened", "clicks", "seconds")}, {"opened": 2, "clicks": 1, "seconds": 4.0})
+        self.assertEqual(got["made"], {"searches": 1, "pages": 1, "pictures": 3})
+        self.assertEqual(self.req("GET", "/api/admin/stats")[0], 403)
+        self.assertNotIn(b"4.4.4.4", self.req("GET", "/api/admin/queries?token=t")[1])
+
+    def test_only_real_events_are_recorded(self):
+        me = {"Origin": "https://www.latentsearch.net"}
+        self.req("GET", "/api/search/stream?query=cat")
+        for body in ({"type": "nonsense"}, {"type": "click", "url": "https://not-made-here.com/x"},
+                     {"type": "time", "what": "results", "search": "never searched"}, {"type": "time", "what": "<script>"}):
+            self.assertEqual(self.req("POST", "/api/event", body, me)[0], 400, body)
+        self.assertEqual(self.req("POST", "/api/event", {"type": "visit"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/event", {"type": "visit"}, {"Origin": "https://evil.example"})[0], 429)
+
+    def test_bots_are_left_out(self):
+        for agent in ("Googlebot/2.1", "Mozilla/5.0"):
+            self.req("GET", "/api/search/stream?query=cat", headers={"User-Agent": agent})
+        count = lambda more="": json.loads(self.req("GET", "/api/admin/stats?token=t" + more)[1])["totals"]["searches"]
+        self.assertEqual((count(), count("&bots=yes")), (1, 2))
+        listed = lambda more: json.loads(self.req("GET", "/api/admin/queries?token=t&endpoint=search" + more)[1])["count"]
+        self.assertEqual((listed("&bots=no"), listed(""), listed("&bots=no&find=cat"), listed("&find=zebra")), (1, 2, 1, 0))
+
+    def test_image_searches_count_once(self):
+        s._db(lambda c: c.executemany("INSERT INTO queries (ts, ip, endpoint, query, page) VALUES (?,'v_a',?,?,1)", [
+            (s._now(), "search", "cat"), (s._now(), "images", "Cat"), (s._now(), "images", "dog"), (s._now(), "images", "dog")]))
+        got = s.statistics(1)
+        self.assertEqual(got["totals"]["searches"], 2)
+        self.assertEqual({x["search"]: x["times"] for x in got["searches"]}, {"cat": 1, "dog": 1})
+
+    def test_visitor_codes_survive_a_restart_but_not_the_day(self):
+        s._salt.clear()
+        code = s._visitor_id("1.2.3.4")
+        s._salt.clear()
+        self.assertEqual(s._visitor_id("1.2.3.4"), code)
+        with mock.patch.object(s, "_today", return_value="2030-01-01"):
+            self.assertNotEqual(s._visitor_id("1.2.3.4"), code)
+        s._salt.clear()
+
+    def test_visitor_counts_outlive_the_codes(self):
+        s._db(lambda c: c.execute("DELETE FROM daily_visitors"))
+        s._db(lambda c: c.executemany("INSERT INTO queries (ts, ip, endpoint, query) VALUES ('2020-01-01T10:00:00Z',?,'search','x')", [("v_a",), ("v_b",)]))
+        s._privacy_sweep()
+        s._privacy_sweep()
+        self.assertEqual(s.statistics(0)["periods"][0]["visitors"], 2)
+
     def test_bad_pictures_are_discarded(self):
         for verdict, calls_after_retry in (("unsafe", 1), ("minor", 1), ("unavailable", 2)):
             self.images = 0

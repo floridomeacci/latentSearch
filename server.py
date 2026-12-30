@@ -27,12 +27,14 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -139,6 +141,13 @@ def _db_init() -> None:
             )
             """
         )
+        # ms: how long it took, or how long someone looked. cached: 1 when nothing new was made. bot: 1 for scripts.
+        known = {row[1] for row in conn.execute("PRAGMA table_info(queries)")}
+        for column in ("ms", "cached", "bot"):
+            if column not in known:
+                conn.execute(f"ALTER TABLE queries ADD COLUMN {column} INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS queries_ts ON queries (ts)")
+        conn.execute("CREATE TABLE IF NOT EXISTS daily_visitors (day TEXT PRIMARY KEY, count INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, ts TEXT NOT NULL)")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_usage"
@@ -146,6 +155,17 @@ def _db_init() -> None:
         )
     _db(run)
     os.makedirs(MEDIA_DIR, exist_ok=True)
+
+
+def _record_old_pictures(conn) -> None:
+    """Pictures made before every picture got its own record. Runs once."""
+    if conn.execute("SELECT 1 FROM queries WHERE endpoint = 'image' LIMIT 1").fetchone():
+        return
+    for value, ts in conn.execute("SELECT value, ts FROM cache WHERE key LIKE 'image-v2:%' ORDER BY ts").fetchall():
+        image = json.loads(value)
+        if image.get("url"):
+            conn.execute("INSERT INTO queries (ts, endpoint, query, result_count, details) VALUES (?, 'image', ?, 1, ?)",
+                         (ts, image.get("title", "").rsplit(" — ", 1)[0], value))
 
 
 def _now() -> str:
@@ -157,13 +177,13 @@ def _today() -> str:
 
 
 def _log_query(visitor: str, endpoint: str, query: str, page: int = None,
-               result_count: int = None, details=None) -> None:
+               result_count: int = None, details=None, ms: int = None, cached: bool = None, bot: bool = None) -> None:
     try:
         _db(lambda c: c.execute(
-            "INSERT INTO queries (ts, ip, endpoint, query, page, result_count, details)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO queries (ts, ip, endpoint, query, page, result_count, details, ms, cached, bot)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (_now(), visitor, endpoint, query, page, result_count,
-             json.dumps(details or {}, ensure_ascii=False)),
+             json.dumps(details or {}, ensure_ascii=False), ms, cached, bot),
         ))
     except sqlite3.Error as exc:
         print(f"[db] could not log query: {exc}")
@@ -246,18 +266,33 @@ def _share_used_up(kind: str, ip: str) -> str:
     return (f"You've had a lot of new things made this hour. Try again in {minutes} minute{'s' * (minutes != 1)}. "
             "Everything you already opened still works.")
 
-# Never stored, so a visitor id cannot be turned back into an IP address.
-_visitor_salt = secrets.token_hex(16)
+
+_event_limiter = RateLimiter(120)
+_salt: dict = {}
+_salt_lock = threading.Lock()
 
 
 def _visitor_id(ip: str) -> str:
-    """Anonymous id that changes every day and on every restart."""
-    return "v_" + hashlib.sha256(f"{_visitor_salt}:{_today()}:{ip}".encode()).hexdigest()[:12]
+    """Anonymous id that changes every day. The day's secret is overwritten, so old ids can't be traced to an IP."""
+    with _salt_lock:
+        if _salt.get("day") != _today():
+            saved = _cache_get("visitor-salt") or {}
+            if saved.get("day") != _today():
+                saved = {"day": _today(), "salt": secrets.token_hex(16)}
+                _cache_put("visitor-salt", saved)
+            _salt.update(saved)
+        salt = _salt["salt"]
+    return "v_" + hashlib.sha256(f"{salt}:{_today()}:{ip}".encode()).hexdigest()[:12]
 
 
 def _privacy_sweep() -> None:
     """Remove raw IPs left by older versions, and visitor ids past their limit."""
-    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - VISITOR_ID_DAYS * 86400))
+    cutoff = time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(time.time() - VISITOR_ID_DAYS * 86400))
+    # The number of visitors per day is kept, also after their ids are gone
+    _db(lambda c: c.execute(
+        "INSERT INTO daily_visitors SELECT substr(ts, 1, 10), COUNT(DISTINCT ip) FROM queries"
+        " WHERE ip IS NOT NULL AND COALESCE(bot, 0) = 0 AND ts < ? GROUP BY 1"
+        " ON CONFLICT (day) DO UPDATE SET count = MAX(count, excluded.count)", (_today(),)))
     _db(lambda c: c.execute(
         "UPDATE queries SET ip = NULL WHERE ip LIKE 'v\\_%' ESCAPE '\\' AND ts < ?", (cutoff,)))
     if PURGE_RAW_IPS:
@@ -1061,11 +1096,14 @@ def generate_image(query: str, variation: int, ip: str = "") -> dict | None:
             _service_ok("Replicate")
             generated = time.monotonic()
             verdict = moderate_image(data)
+            record = {"prompt": ", ".join(parts), "check_ms": int((time.monotonic() - generated) * 1000), "verdict": verdict}
+            took, visitor = int((generated - started) * 1000), _visitor_id(ip) if ip else None
             print(f"[image] generated in {generated - started:.1f}s, checked in {time.monotonic() - generated:.1f}s")
             if verdict != "safe":  # never saved, never shown
                 print(f"[image check] discarded: {verdict}")
                 if verdict != "unavailable":
                     _cache_put(key, {"blocked": True})
+                _log_query(visitor, "image", query, result_count=0, details=record, ms=took, cached=False)
                 return None
             name = _store_image(data)
             image = {
@@ -1075,6 +1113,7 @@ def generate_image(query: str, variation: int, ip: str = "") -> dict | None:
                 "index": variation,
             }
             _cache_put(key, image)
+            _log_query(visitor, "image", query, result_count=1, details={**record, **image}, ms=took, cached=False)
             return image
     except (ProviderError, OSError, ValueError, KeyError) as exc:
         print(f"[image] {exc}")
@@ -1281,6 +1320,118 @@ _SITE_PATH = re.compile(
 _SERVE_STATIC = os.path.exists(os.path.join(BASE_DIR, "index.html"))
 
 
+# What the browser may report, and on which screens
+EVENTS = {"visit", "click", "tab", "picture", "reopen", "time"}
+SCREENS = {"home", "results", "images", "site", "info"}
+_BOT_RE = re.compile(r"bot|crawl|spider|headless|curl|python|wget|preview|facebookexternalhit|monitor", re.I)
+TIMEZONE = ZoneInfo("Europe/Amsterdam")
+
+
+def statistics(days: int, bots: bool = False) -> dict:
+    """Totals for the stats page. `days` counts back from today in Dutch time; 0 is everything."""
+    now = datetime.now(TIMEZONE)
+    first = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1) if days else None
+    since = first.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ") if first else ""
+    rows, counted = _db(lambda c: (
+        c.execute("SELECT ts, ip, endpoint, query, page, result_count, ms, cached,"
+                  " CASE WHEN endpoint IN ('page_content', 'click', 'tab', 'time', 'reopen', 'visit', 'picture', 'search')"
+                  " THEN json_remove(details, '$.results', '$.content', '$.sections') END"
+                  " FROM queries WHERE ts >= ? AND (? OR COALESCE(bot, 0) = 0) ORDER BY id", (since, bots)).fetchall(),
+        dict(c.execute("SELECT day, count FROM daily_visitors").fetchall())))
+    blank = lambda: {"visitors": set(), "searches": 0, "clicks": 0, "pages": 0, "pictures": 0, "seconds": 0}
+    periods, totals = collections.OrderedDict(), blank()
+    searches, pages, sources, devices = {}, {}, collections.Counter(), collections.Counter()
+    speed = {"first result": [], "all results": [], "page": [], "picture": []}
+    made, asked = collections.Counter(), set()
+    for ts, visitor, kind, query, number, amount, ms, cached, details in rows:
+        local = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TIMEZONE)
+        period = periods.setdefault(local.strftime("%Y-%m-%d %H" if days == 1 else "%Y-%m-%d"), blank())
+        info = json.loads(details) if details else {}
+
+        def add(name, value=1):
+            period[name] += value
+            totals[name] += value
+
+        def search(text):
+            return searches.setdefault((text or "").strip().lower(), {
+                "search": text, "times": 0, "clicks": 0, "pictures": 0, "seconds": 0, "last": ts})
+
+        def page(address):
+            return pages.setdefault(_site_key(address or ""), {
+                "url": address, "title": "", "search": "", "opened": 0, "clicks": 0, "seconds": 0, "last": ts})
+
+        if visitor:
+            period["visitors"].add(visitor)
+            totals["visitors"].add(visitor)
+        what = info.get("what")
+        this = (visitor or ts[:10], (query or "").strip().lower())
+        if kind in ("search", "images", "images_stream"):
+            # Opening the Images tab of a search that was just counted is not another search
+            if kind != "search" and (number or 1) == 1 and this not in asked:
+                add("searches")
+                search(query)["times"] += 1
+                search(query)["last"] = ts
+            asked.add(this)
+        if kind == "search" or kind == "reopen" and what == "results":
+            if (number or 1) == 1:
+                add("searches")
+                search(query)["times"] += 1
+                search(query)["last"] = ts
+            if cached == 0 and amount:
+                made["searches"] += 1
+                for name, value in (("first result", info.get("first_ms")), ("all results", ms)):
+                    if value is not None:
+                        speed[name].append(value)
+        elif kind == "page_content" or kind == "reopen" and what == "site":
+            add("pages")
+            entry = page(query)
+            entry.update(opened=entry["opened"] + 1, last=ts, title=info.get("title") or entry["title"],
+                         search=info.get("search") or entry["search"])
+            if cached == 0:
+                made["pages"] += 1
+                speed["page"].append(ms)
+        elif kind == "image" and amount:
+            add("pictures")
+            made["pictures"] += 1
+            search(query)["pictures"] += 1
+            if ms is not None:
+                speed["picture"].append(ms)
+        elif kind in ("click", "tab"):
+            add("clicks")
+            page(query)["clicks"] += 1
+            if kind == "click" and info.get("search"):
+                search(info["search"])["clicks"] += 1
+        elif kind == "time":
+            add("seconds", (ms or 0) / 1000)
+            if what == "site":
+                page(query)["seconds"] += ms / 1000
+            elif what in ("results", "images") and query:
+                search(query)["seconds"] += ms / 1000
+        elif kind == "visit":
+            sources[info.get("from") or "typed in or unknown"] += 1
+            devices[info.get("device") or "unknown"] += 1
+        elif kind in ("blocked", "limited", "failed"):
+            made[kind] += 1
+
+    def finish(values, day=None):
+        visitors = len(values["visitors"])
+        return {**values, "visitors": max(visitors, counted.get(day, 0)), "seconds": round(values["seconds"])}
+
+    middle = lambda values: sorted(values)[len(values) // 2] if values else None
+    top = lambda entries, *by: sorted(entries, key=lambda e: [e[k] for k in by], reverse=True)[:100]
+    done = {day: finish(values, day) for day, values in periods.items()}
+    total = finish(totals)
+    total["visitors"] = sum(d["visitors"] for d in done.values()) if days != 1 else total["visitors"]
+    return {
+        "since": since, "timezone": str(TIMEZONE), "now": now.strftime("%Y-%m-%d %H"), "totals": total, "made": made,
+        "periods": [{"period": key, **values} for key, values in sorted(done.items())],
+        "searches": top([s for s in searches.values() if s["search"]], "times", "clicks", "pictures"),
+        "pages": top([p for p in pages.values() if p["url"]], "opened", "clicks", "seconds"),
+        "sources": sources.most_common(30), "devices": devices.most_common(),
+        "speed": {name: {"typical": middle(v), "slowest": max(v, default=None), "count": len(v)} for name, v in speed.items()},
+    }
+
+
 class BadRequest(Exception):
     pass
 
@@ -1300,6 +1451,10 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         if peer in ("127.0.0.1", "::1"):
             return self.headers.get("X-Real-IP", peer).strip()
         return peer
+
+    def _log(self, kind: str, query: str | None, **more) -> None:
+        agent = self.headers.get("User-Agent", "")
+        _log_query(self._visitor(), kind, query, bot=not agent or bool(_BOT_RE.search(agent)), **more)
 
     def _own_origin(self) -> bool:
         """False when a browser says the request comes from someone else's website."""
@@ -1388,12 +1543,13 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             return True
         if verdict == "limited":
             self._send_json({"error": _share_used_up("check", ip)}, 429)
+            self._log("limited", text, details={"what": "check"})
             return False
         if verdict == "unavailable":
             self._send_json({"error": "Search is temporarily unavailable. Please try again."}, 503)
             return False
         # Keep a count of what was refused, but not the text itself.
-        _log_query(self._visitor(), "blocked", None, details={"reason": verdict})
+        self._log("blocked", None, details={"reason": verdict})
         _lockout.strike(ip, verdict)
         self._send_json({"error": "This search isn't allowed."}, 400)
         return False
@@ -1411,7 +1567,12 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         path = posixpath.normpath(unquote(urlparse(self.path).path))
         try:
             route = routes.get(path)
-            if route:
+            if path == "/api/event" and route:  # its own limit, so clicking around never blocks searching
+                if self._own_origin() and _event_limiter.is_allowed(self._client_ip()):
+                    route()
+                else:
+                    self._send_json({"error": "Not recorded"}, 429)
+            elif route:
                 if not self._own_origin():
                     self._send_json({"error": "This API only serves latentsearch.net."}, 403)
                     return
@@ -1422,6 +1583,8 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             elif self.command == "GET" and re.fullmatch(r"/api/media/[0-9a-f]{32}\.jpg", path):
                 self._send_file(os.path.join(MEDIA_DIR, os.path.basename(path)),
                                 "public, max-age=31536000, immutable")
+            elif self.command == "GET" and path == "/stats":  # an empty page: it asks for the password itself
+                self._send_file(os.path.join(BASE_DIR, "stats.html"), "no-store")
             elif not _SERVE_STATIC:
                 self._send_json({"error": "Not found"}, 404)
             elif self.command == "GET" and path in _STATIC_PAGES:
@@ -1448,12 +1611,13 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
             "/api/search/stream": self._search_stream,
             "/api/images/stream": self._images_stream,
             "/api/page/content": self._page_content,
+            "/api/admin/stats": self._stats,
             "/api/admin/searches": lambda: self._admin("search"),
             "/api/admin/queries": lambda: self._admin(None),
         })
 
     def do_POST(self):
-        self._dispatch({"/api/search": self._search, "/api/images": self._images})
+        self._dispatch({"/api/search": self._search, "/api/images": self._images, "/api/event": self._event})
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -1464,19 +1628,25 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         query, page = self._query(self._params())
         if not self._allowed(query):
             return
-        visitor = self._visitor()
+        started, cached = time.monotonic(), bool(_cache_get(_cache_key("search", query.strip().lower(), page)))
         self._start_stream()
-        results = []
+        results, times, problem = [], {}, "left early"
         try:
             for kind, value in search_events(query, page, self._client_ip()):
+                times.setdefault(kind, int((time.monotonic() - started) * 1000))
                 if kind == "result":
                     results.append(value)
                 elif kind == "image":
                     value = self._absolute(value)
+                elif kind == "error":
+                    problem = value
                 self._send_event({"type": kind, "data": value})
             self._send_event({"type": "done"})
+            if "error" not in times:
+                problem = None
         finally:
-            _log_query(visitor, "search", query, page, len(results), {"results": results})
+            self._log("search", query, page=page, result_count=len(results), ms=times.get("text_done"), cached=cached,
+                      details={"results": results, "first_ms": times.get("result"), "problem": problem})
 
     def _search(self):
         """Non-streaming version, for pages loaded before streaming existed."""
@@ -1492,7 +1662,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
                 results.append(value)
             elif kind == "image":
                 images.append(self._absolute(value))
-        _log_query(self._visitor(), "search", query, page, len(results), {"results": results})
+        self._log("search", query, page=page, result_count=len(results), details={"results": results})
         self._send_json({"results": results, "imageHighlights": images})
 
     def _absolute(self, image: dict) -> dict:
@@ -1507,12 +1677,16 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         count = _int(params.get("count"), MAX_IMAGES_PER_REQUEST, 1, MAX_IMAGES_PER_REQUEST)
         if not self._allowed(query):
             return
-        _log_query(self._visitor(), "images", query, page, count)
         self._start_stream()
-        ip, made = self._client_ip(), 0
-        for image in image_events(query, page, count, ip):
-            self._send_event(self._absolute(image))
-            made += 1
+        ip, made, started, shown = self._client_ip(), 0, time.monotonic(), []
+        try:
+            for image in image_events(query, page, count, ip):
+                shown.append(image["url"])
+                self._send_event(self._absolute(image))
+                made += 1
+        finally:
+            self._log("images", query, page=page, result_count=made, ms=int((time.monotonic() - started) * 1000),
+                      details={"pictures": shown})
         if made < count and _shares["image"].is_full(ip):
             self._send_event({"error": _share_used_up("image", ip)})
         else:
@@ -1524,7 +1698,7 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         count = _int(body.get("count"), MAX_IMAGES_PER_REQUEST, 1, MAX_IMAGES_PER_REQUEST)
         if not self._allowed(query):
             return
-        _log_query(self._visitor(), "images", query, page, count)
+        self._log("images", query, page=page, result_count=count)
         images = sorted(image_events(query, page, count, self._client_ip()), key=lambda i: i["index"])
         self._send_json({"images": [self._absolute(i) for i in images]})
 
@@ -1540,9 +1714,10 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         about = f"{url}\n{title}\n{snippet}"
         key = _cache_key("page", url, title, snippet)
         content = _cache_get(key)
-        writing = None
+        writing, started = None, time.monotonic()
         if not content and not breaks_minor_rule(about) and not _lockout.is_locked(self._client_ip()):
             if not _shares["page"].is_allowed(self._client_ip()):
+                self._log("limited", url, details={"what": "page"})
                 self._send_json({"error": _share_used_up("page", self._client_ip())}, 429)
                 return
             if not _take_daily("page"):
@@ -1555,45 +1730,89 @@ class LatentSearchHandler(BaseHTTPRequestHandler):
         if writing:
             result = writing.result()
             if result.get("error"):
+                self._log("failed", url, details={"problem": result["error"], "search": site["query"]})
                 self._send_json(result, 503)
                 return
             content = result["content"]
             if not page_is_safe(content):
+                self._log("failed", url, details={"problem": "didn't pass the safety check", "search": site["query"],
+                                                  "content": content})
                 self._send_json({"error": "This page didn't pass the safety check. Please try another one."}, 503)
                 return
             _cache_put(key, content)
-        _log_query(self._visitor(), "page_content", url, details=content)
         identity = _site_identity(url, content)
+        self._log("page_content", url, ms=int((time.monotonic() - started) * 1000), cached=not writing,
+                  details={"title": title, "search": site["query"], "content": {**content, **identity}})
         self._send_json({
             "url": url, "title": title, "query": site["query"], "content": {**content, **identity},
             "links": _site_links(site, identity),
             "images": [self._absolute(i)["url"] for i in saved_images(site["query"])],
         })
 
+    def _event(self):
+        """What a visitor does in the browser: clicks, time spent, pages reopened from the browser's own memory."""
+        body = self._body()
+        kind, what = str(body.get("type")), str(body.get("what") or "")[:20]
+        url, search = str(body.get("url") or "")[:400], str(body.get("search") or "").strip()[:MAX_QUERY_LEN]
+        # Only things that exist here are written down, so nobody can fill the records with their own text
+        if (kind not in EVENTS or not self.headers.get("Origin") or what and what not in SCREENS
+                or url and not _cache_get(_site_key(url))
+                or search and _cache_get(_cache_key("moderation-v3", search.lower())) != "safe"):
+            raise BadRequest("Unknown event")
+        details = {"what": what, "search": search}
+        if kind == "visit":
+            source = urlparse(str(body.get("from") or "")).hostname or ""
+            details = {"from": re.sub(r"^www\.", "", source)[:80], "device": "phone" if body.get("phone") else "computer",
+                       "language": re.sub(r"[^A-Za-z-]", "", str(body.get("language") or ""))[:12], "what": what}
+        elif kind == "click":
+            details["position"] = _int(body.get("position"), 0, 0, 1000)
+        elif kind == "picture":
+            details["picture"] = "".join(re.findall(r"/api/media/[0-9a-f]{32}\.jpg$", str(body.get("picture") or "")))
+        self._log(kind, url or search or None, details=details,
+                  ms=_int(body.get("ms"), 0, 0, 600_000) if kind == "time" else None)
+        self.send_response(204)
+        self.end_headers()
+
+    def _is_admin(self) -> bool:
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ") or self._params().get("token", "")
+        if ADMIN_TOKEN and secrets.compare_digest(given.encode(), ADMIN_TOKEN.encode()):
+            return True
+        self._send_json({"error": "Forbidden"}, 403)
+        return False
+
     def _admin(self, endpoint):
-        """Query history as JSON. Requires ?token=ADMIN_TOKEN."""
-        params = self._params()
-        if not ADMIN_TOKEN or not secrets.compare_digest(
-                params.get("token", "").encode(), ADMIN_TOKEN.encode()):
-            self._send_json({"error": "Forbidden"}, 403)
+        """Everything that was recorded, as JSON, newest first. Requires the ADMIN_TOKEN."""
+        if not self._is_admin():
             return
-        endpoint = endpoint or params.get("endpoint")
-        limit = _int(params.get("limit"), 10_000, 1, 100_000)
-        where, args = ("WHERE endpoint = ?", (endpoint, limit)) if endpoint else ("", (limit,))
+        params = self._params()
+        where, args = ["1"], []
+        for sql, value in (("endpoint = ?", endpoint or params.get("endpoint")), ("ts >= ?", params.get("since")),
+                           ("id < ?", params.get("before")), ("COALESCE(bot, 0) = CAST(? AS INTEGER)", params.get("bots") == "no" and "0"),
+                           ("(query LIKE ? OR details LIKE ?)", params.get("find") and f"%{params['find']}%")):
+            if value:
+                where.append(sql)
+                args += [value] * sql.count("?")
         rows = _db(lambda c: c.execute(
-            "SELECT ts, ip, endpoint, query, page, result_count, details"
-            f" FROM queries {where} ORDER BY id DESC LIMIT ?", args).fetchall())
-        fields = ("ts", "visitor", "endpoint", "query", "page", "result_count")
+            "SELECT details, id, ts, ip, endpoint, query, page, result_count, ms, cached, bot"
+            f" FROM queries WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?",
+            (*args, _int(params.get("limit"), 10_000, 1, 100_000))).fetchall())
+        fields = ("id", "ts", "visitor", "endpoint", "query", "page", "result_count", "ms", "cached", "bot")
         self._send_json({
             "count": len(rows),
-            "queries": [{**dict(zip(fields, r)), "details": json.loads(r[6]) if r[6] else None} for r in rows],
+            "queries": [{**dict(zip(fields, r[1:])), "details": json.loads(r[0]) if r[0] else None} for r in rows],
         })
+
+    def _stats(self):
+        if self._is_admin():
+            params = self._params()
+            self._send_json(statistics(_int(params.get("days"), 7, 0, 3650), params.get("bots") == "yes"))
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)  # show log lines right away
     PORT = int(os.environ.get("PORT", "8180"))
     _db_init()
+    _db(_record_old_pictures)
     _lockout.load()
     threading.Thread(target=_privacy_loop, daemon=True).start()
     # Local only by default: visitors must come through nginx.

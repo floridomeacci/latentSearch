@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Stats — LatentSearch</title>
+<style>
+:root { color-scheme: dark; --bg: #0b0c10; --raised: #14161f; --line: #2a2d3b; --text: #f2f3f8; --muted: #a3a8ba; --accent: #7a73ff; --bar: #6f68f5; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 28px clamp(16px, 4vw, 48px) 80px; }
+main, header, form { max-width: 1240px; margin: 0 auto; }
+button, input, select { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-height: 40px; }
+button { cursor: pointer; }
+button:hover { border-color: #565b72; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #0b0c10; font-weight: 600; }
+h1 { font-size: 24px; letter-spacing: -.02em; }
+h2 { font-size: 17px; margin-bottom: 4px; }
+.note { color: var(--muted); font-size: 13px; }
+header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 26px; }
+header h1 { margin-right: auto; }
+.group { display: flex; gap: 6px; flex-wrap: wrap; }
+#login { max-width: 380px; margin-top: 18vh; display: grid; gap: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 26px; }
+.tile { text-align: left; padding: 14px 16px; border-radius: 12px; }
+.tile[aria-pressed=true] { background: var(--raised); color: inherit; border-color: var(--accent); font-weight: 400; }
+.tile span { display: block; color: var(--muted); font-size: 13px; }
+.tile b { display: block; font-size: 28px; line-height: 1.25; letter-spacing: -.02em; }
+section { margin-bottom: 40px; }
+.chart { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 190px; margin-top: 16px; border-bottom: 1px solid var(--line); }
+.bar { flex: 1; min-width: 3px; max-width: 64px; height: 100%; display: flex; align-items: flex-end; padding: 0; border: 0; background: none; border-radius: 0; min-height: 0; }
+.bar i { display: block; width: 100%; background: var(--bar); border-radius: 4px 4px 0 0; }
+.bar:hover i, .bar:focus-visible i { background: #a5a0ff; }
+.axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 6px; }
+#tip { position: fixed; z-index: 9; pointer-events: none; background: #232634; border: 1px solid #3a3e52; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 32px; }
+.scroll { overflow-x: auto; max-height: 440px; overflow-y: auto; margin-top: 10px; border-top: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { position: sticky; top: 0; background: var(--bg); color: var(--muted); font-weight: 500; font-size: 13px; }
+th, td { text-align: right; padding: 8px 10px; border-bottom: 1px solid #1d202b; font-variant-numeric: tabular-nums; white-space: nowrap; vertical-align: top; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
+a { color: #a5a0ff; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.filters input { flex: 1; min-width: 180px; }
+details { border-bottom: 1px solid #1d202b; }
+summary { display: grid; grid-template-columns: 124px 120px minmax(0, 1fr) 90px 100px; gap: 12px; padding: 9px 0; cursor: pointer; list-style: none; font-size: 14px; }
+summary::-webkit-details-marker { display: none; }
+summary:hover { background: var(--raised); }
+summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+summary .dim { color: var(--muted); font-variant-numeric: tabular-nums; }
+.more { padding: 6px 0 20px; color: #d6d9e6; max-width: 78ch; overflow-wrap: anywhere; white-space: pre-wrap; }
+.more img { max-width: 260px; border-radius: 8px; display: block; margin: 8px 8px 8px 0; }
+.more h3 { font-size: 15px; margin-top: 12px; color: #fff; }
+@media (max-width: 720px) { summary { grid-template-columns: 92px 1fr; } summary .q { grid-column: 1 / -1; grid-row: 2; white-space: normal; } }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<form id="login" hidden>
+    <h1>LatentSearch stats</h1>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button>Open</button>
+    <p class="note" id="login-note" role="alert"></p>
+</form>
+
+<div id="app" hidden>
+<header>
+    <h1>LatentSearch stats</h1>
+    <div class="group" id="ranges" role="group" aria-label="Period"></div>
+    <button id="bots" aria-pressed="false">Include bots</button>
+    <button id="download">Download everything</button>
+</header>
+<main>
+    <div class="tiles" id="tiles"></div>
+    <section>
+        <h2 id="chart-title"></h2>
+        <p class="note" id="chart-note"></p>
+        <div class="chart" id="chart"></div>
+        <div class="axis" id="axis"></div>
+    </section>
+    <section class="columns">
+        <div><h2>What people search</h2><div class="scroll" id="searches"></div></div>
+        <div><h2>Which pages they open</h2><div class="scroll" id="pages"></div></div>
+        <div><h2>How fast things are made</h2><p class="note">Only new things, not saved ones.</p><div class="scroll" id="speed"></div></div>
+        <div><h2>Where visitors come from</h2><div class="scroll" id="sources"></div></div>
+    </section>
+    <section>
+        <h2>Everything, newest first</h2>
+        <p class="note">Click a line to see exactly what was made.</p>
+        <div class="filters">
+            <select id="kind" aria-label="Kind"></select>
+            <input id="find" type="search" placeholder="Find a search, address or text" aria-label="Find">
+        </div>
+        <div id="log"></div>
+        <button id="older" style="margin-top:16px">Show older</button>
+    </section>
+</main>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KINDS = {
+    search: 'Search', images: 'Image search', images_stream: 'Image search (old)', page_content: 'Page opened', image: 'Picture made', click: 'Clicked a result', tab: 'Clicked in a site',
+    picture: 'Enlarged a picture', time: 'Time spent', reopen: 'Opened again', visit: 'Arrived', blocked: 'Refused', limited: 'Hit the limit', failed: 'Went wrong',
+};
+const METRICS = { visitors: 'Visitors', searches: 'Searches', clicks: 'Clicks', pages: 'Pages opened', pictures: 'Pictures made', seconds: 'Time spent' };
+const RANGES = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All']];
+let token = sessionStorage.getItem('stats') || '', days = 7, metric = 'searches', bots = false, stats, oldest = null;
+
+/** Everything shown here was typed by visitors or written by AI, so it only ever goes in as plain text. */
+function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) key in node ? node[key] = value : node.setAttribute(key, value);
+    node.append(...children.filter(c => c !== null && c !== undefined && c !== ''));
+    return node;
+}
+const number = n => Number(n || 0).toLocaleString('en');
+const span = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} m` : s >= 60 ? `${Math.floor(s / 60)} m ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+const quick = ms => ms === null || ms === undefined ? '–' : `${(ms / 1000).toFixed(1)} s`;
+const shown = (name, value) => name === 'seconds' ? span(value || 0) : number(value);
+const local = (ts, options) => new Date(ts).toLocaleString('en-GB', { timeZone: stats.timezone, ...(options || { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
+const siteLink = url => 'https://www.latentsearch.net/' + String(url).replace(/^https?:\/\//, '');
+
+async function get(path, params) {
+    const reply = await fetch(`/api/admin/${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (reply.status === 403) { token = ''; sessionStorage.removeItem('stats'); throw new Error('That password is not right.'); }
+    if (!reply.ok) throw new Error(`The server answered ${reply.status}.`);
+    return reply.json();
+}
+
+function table(target, heads, rows) {
+    target.replaceChildren(rows.length
+        ? el('table', {}, el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { scope: 'col' }, h)))),
+            el('tbody', {}, ...rows.map(row => el('tr', {}, ...row.map(cell => el('td', {}, cell))))))
+        : el('p', { className: 'note', style: 'padding:14px 0' }, 'Nothing yet in this period.'));
+}
+
+function drawChart() {
+    const name = METRICS[metric], hourly = days === 1, list = stats.periods;
+    $('chart-title').textContent = `${name} per ${hourly ? 'hour' : 'day'}`;
+    // Periods in which nothing happened are part of the picture
+    const all = [], byKey = Object.fromEntries(list.map(p => [p.period, p]));
+    if (list.length) {
+        const [day, hour] = stats.now.split(' '), end = new Date(`${day}T12:00:00Z`);
+        if (hourly) for (let h = 0; h <= +hour; h++) all.push(`${day} ${String(h).padStart(2, '0')}`);
+        else {
+            const start = days ? new Date(end - (days - 1) * 864e5) : new Date(`${list[0].period}T12:00:00Z`);
+            for (let d = start; d <= end; d = new Date(+d + 864e5)) all.push(d.toISOString().slice(0, 10));
+        }
+    }
+    const value = key => byKey[key]?.[metric] || 0, most = Math.max(...all.map(value), 1);
+    const label = key => hourly ? `${key.slice(-2)}:00` : new Date(`${key}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    $('chart-note').textContent = all.length ? `Highest: ${shown(metric, Math.max(...all.map(value)))}. Times are in ${stats.timezone.replace('Europe/', '')}.` : 'Nothing yet in this period.';
+    $('chart').replaceChildren(...all.map(key => {
+        const bar = el('button', { className: 'bar', type: 'button', 'aria-label': `${label(key)}: ${shown(metric, value(key))}` },
+            el('i', { style: `height:${value(key) ? Math.max(value(key) / most * 100, 1.5) : 0}%` }));
+        const show = () => {
+            const box = bar.getBoundingClientRect(), tip = $('tip');
+            tip.textContent = `${label(key)} · ${shown(metric, value(key))}`;
+            tip.hidden = false;
+            tip.style.left = `${Math.min(Math.max(box.left + box.width / 2 - tip.offsetWidth / 2, 8), innerWidth - tip.offsetWidth - 8)}px`;
+            tip.style.top = `${box.top - 6}px`;
+        };
+        bar.onpointerenter = bar.onfocus = show;
+        bar.onpointerleave = bar.onblur = () => { $('tip').hidden = true; };
+        return bar;
+    }));
+    $('axis').replaceChildren(...(all.length ? [...new Set([all[0], all[all.length >> 1], all.at(-1)])].map(key => el('span', {}, label(key))) : []));
+}
+
+function drawTiles() {
+    $('tiles').replaceChildren(...Object.entries(METRICS).map(([key, name]) => {
+        const tile = el('button', { className: 'tile', type: 'button' }, el('span', {}, name), el('b', {}, shown(key, stats.totals[key])));
+        tile.setAttribute('aria-pressed', key === metric);
+        tile.onclick = () => { metric = key; drawTiles(); drawChart(); };
+        return tile;
+    }));
+}
+
+async function load() {
+    stats = await get('stats', { days, bots: bots ? 'yes' : 'no' });
+    drawTiles();
+    drawChart();
+    table($('searches'), ['Search', 'Times', 'Clicks', 'Pictures', 'Time spent', 'Last'],
+        stats.searches.map(s => [s.search, number(s.times), number(s.clicks), number(s.pictures), span(s.seconds), local(s.last, { day: 'numeric', month: 'short' })]));
+    table($('pages'), ['Page', 'Opened', 'Clicks', 'Time spent', 'Last'], stats.pages.map(p => [
+        el('div', {}, el('a', { href: siteLink(p.url), target: '_blank', rel: 'noopener noreferrer' }, p.title || p.url), p.title ? el('div', { className: 'note' }, p.url) : null),
+        number(p.opened), number(p.clicks), span(p.seconds), local(p.last, { day: 'numeric', month: 'short' })]));
+    const names = { 'first result': 'First search result', 'all results': 'All search results', page: 'Website page', picture: 'Picture' };
+    table($('speed'), ['', 'Typical', 'Slowest', 'Measured'], Object.entries(stats.speed).map(([k, v]) => [names[k], quick(v.typical), quick(v.slowest), number(v.count)]));
+    table($('sources'), ['From', 'Visits'], [...stats.sources.map(([k, v]) => [k, number(v)]), ...stats.devices.map(([k, v]) => [`On a ${k}`, number(v)])]);
+    await loadLog(true);
+}
+
+const part = (title, text) => [el('h3', {}, title), text];
+function inside(row) {
+    const d = row.details || {}, body = d.content || d, out = [];
+    if (row.ms !== null && row.endpoint !== 'time') out.push(`Took ${quick(row.ms)}${d.first_ms ? `, first result after ${quick(d.first_ms)}` : ''}. ${row.cached ? 'Was already saved.' : row.cached === 0 ? 'Newly made.' : ''}\n`);
+    if (d.search && d.search !== row.query) out.push(`Search: ${d.search}\n`);
+    for (const [key, name] of [['problem', 'Problem'], ['reason', 'Reason'], ['position', 'Position in the results'], ['from', 'Came from'], ['device', 'Device'], ['language', 'Language'], ['prompt', 'Prompt'], ['verdict', 'Safety check']])
+        if (d[key]) out.push(`${name}: ${d[key]}\n`);
+    for (const url of [d.url, d.picture, ...(d.pictures || [])]) if (/^\/api\/media\/[0-9a-f]{32}\.jpg$/.test(url || '')) out.push(el('img', { src: url, alt: row.query || '', loading: 'lazy' }));
+    for (const r of d.results || []) out.push(...part(r.title, `${r.domain}${r.path}\n${r.snippet}\n`));
+    if (body.brand) out.push(...part(body.brand, `${body.tagline || ''}\nMenu: ${(body.nav || []).join(', ')}\n`), ...part(body.hero?.headline || '', `${body.hero?.sub || ''}\n`));
+    for (const s of body.sections || []) out.push(...part(s.heading, `${s.body}\n${s.quote ? `“${s.quote}”\n` : ''}`));
+    if (body.footer) out.push(`\n${body.footer}\n`);
+    return out.length ? out : ['Nothing more was recorded.'];
+}
+
+async function loadLog(fresh) {
+    const params = { limit: 100, bots: bots ? 'yes' : 'no' };
+    if ($('kind').value) params.endpoint = $('kind').value;
+    if ($('find').value.trim()) params.find = $('find').value.trim();
+    if (stats?.since) params.since = stats.since;
+    if (!fresh && oldest) params.before = oldest;
+    const { queries } = await get('queries', params);
+    if (fresh) $('log').replaceChildren(...(queries.length ? [] : [el('p', { className: 'note' }, 'Nothing found.')]));
+    $('log').append(...queries.map(row => {
+        const what = { results: 'results', images: 'pictures', site: 'website', home: 'homepage', info: 'info page' }[row.details?.what];
+        const amount = row.endpoint === 'time' ? span(row.ms / 1000) : quick(row.ms);
+        const line = el('details', {}, el('summary', {}, el('span', { className: 'dim' }, local(row.ts)), el('span', {}, KINDS[row.endpoint] || row.endpoint),
+            el('span', { className: 'q' }, row.query || (what ? `(${what})` : row.details?.reason ? `(${row.details.reason})` : '–')),
+            el('span', { className: 'dim' }, amount === '–' ? '' : amount), el('span', { className: 'dim', title: 'Visitor code, changes every day' }, row.visitor ? row.visitor.replace('v_', '').slice(0, 8) : '')));
+        line.ontoggle = () => { if (line.open && !line.querySelector('.more')) line.append(el('div', { className: 'more' }, ...inside(row))); };
+        return line;
+    }));
+    oldest = queries.at(-1)?.id;
+    $('older').hidden = queries.length < 100;
+}
+
+function save(name, text) {
+    const link = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' })), download: name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}
+$('download').onclick = async () => {
+    $('download').disabled = true;
+    try {
+        const { queries } = await get('queries', { limit: 100000 });
+        // A leading = + - @ would run as a formula in Excel
+        const cell = v => { let s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
+        const heads = ['id', 'ts', 'visitor', 'endpoint', 'query', 'page', 'result_count', 'ms', 'cached', 'bot', 'details'];
+        save(`latentsearch-${new Date().toISOString().slice(0, 10)}.csv`, '\ufeff' + [heads.join(','), ...queries.map(q => heads.map(h => cell(q[h])).join(','))].join('\r\n'));
+    } catch (err) { alert(err.message); }
+    $('download').disabled = false;
+};
+
+const press = () => [...$('ranges').children].forEach(b => b.setAttribute('aria-pressed', +b.dataset.days === days));
+const failed = err => { if (token) alert(err.message); else ask(err.message); };
+$('ranges').append(...RANGES.map(([value, name]) => {
+    const button = el('button', { type: 'button' }, name);
+    button.dataset.days = value;
+    button.onclick = () => { days = value; press(); load().catch(failed); };
+    return button;
+}));
+$('kind').append(el('option', { value: '' }, 'Everything'), ...Object.entries(KINDS).map(([value, name]) => el('option', { value }, name)));
+$('kind').onchange = () => loadLog(true).catch(failed);
+let typing;
+$('find').oninput = () => { clearTimeout(typing); typing = setTimeout(() => loadLog(true).catch(failed), 350); };
+$('older').onclick = () => loadLog(false).catch(failed);
+$('bots').onclick = () => { bots = !bots; $('bots').setAttribute('aria-pressed', bots); load().catch(failed); };
+
+function ask(message = '') {
+    $('app').hidden = true;
+    $('login').hidden = false;
+    $('login-note').textContent = message;
+    $('password').focus();
+}
+async function open() {
+    press();
+    await load();
+    sessionStorage.setItem('stats', token);
+    $('login').hidden = true;
+    $('app').hidden = false;
+}
+$('login').onsubmit = e => { e.preventDefault(); token = $('password').value.trim(); open().catch(err => ask(err.message)); };
+if (token) open().catch(err => ask(err.message)); else ask();
+</script>
+</body>
+</html>
